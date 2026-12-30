@@ -1,12 +1,12 @@
 # Sentinel
 
-Sentinel currently contains an ASP.NET Core Razor Pages application foundation targeting .NET 10. It provides PostgreSQL connectivity through Npgsql and separate liveness and database-readiness health endpoints. No business workflows or database schema are included.
+Sentinel currently provides an ASP.NET Core Razor Pages foundation targeting .NET 10, Npgsql PostgreSQL connectivity, and liveness/readiness health checks. Database initialization uses [FluentMigrator](https://github.com/fluentmigrator/fluentmigrator), an established .NET migration runner. The initial migration creates only an empty `sentinel` schema; FluentMigrator tracks applied migrations in its `VersionInfo` table. No business tables or workflows are included.
 
 ## Local development
 
 Requirements: .NET 10 SDK and Docker Desktop with Docker Compose.
 
-In PowerShell, configure a local-only password and start the PostgreSQL service:
+In PowerShell, set a local-only password and start the PostgreSQL service:
 
 ```powershell
 $securePassword = Read-Host "Local PostgreSQL password" -AsSecureString
@@ -18,6 +18,8 @@ $env:ConnectionStrings__SentinelDb = "Host=localhost;Port=$env:SENTINEL_DB_PORT;
 dotnet run --no-launch-profile --urls http://localhost:5080
 ```
 
+At startup the application applies pending migrations. Repeated starts skip migrations already recorded by FluentMigrator. A migration failure is logged and prevents application startup.
+
 Check application liveness and PostgreSQL connectivity:
 
 ```powershell
@@ -25,12 +27,16 @@ curl.exe -i http://localhost:5080/health/live
 curl.exe -i http://localhost:5080/health/ready
 ```
 
-Build and run tests against the separate local PostgreSQL instance:
+Build and run the database-backed test suite against a separate local test database:
 
 ```powershell
+$env:POSTGRES_DB = "sentinel_test"
+$env:SENTINEL_DB_PORT = "55435"
+docker compose -p sentinel-test up -d db
 dotnet build Sentinel.csproj
-$env:SENTINEL_TEST_CONNECTION_STRING = "Host=localhost;Port=$env:SENTINEL_DB_PORT;Database=sentinel;Username=sentinel;Password=$env:POSTGRES_PASSWORD"
+$env:SENTINEL_TEST_CONNECTION_STRING = "Host=localhost;Port=$env:SENTINEL_DB_PORT;Database=$env:POSTGRES_DB;Username=sentinel;Password=$env:POSTGRES_PASSWORD"
 dotnet test tests\Sentinel.Tests\Sentinel.Tests.csproj
+docker compose -p sentinel-test down -v
 ```
 
-The app reads its connection string from `ConnectionStrings__SentinelDb`; no database password is stored in the repository. Stop the local database with `docker compose down`.
+The app reads its connection string from `ConnectionStrings__SentinelDb`; credentials are not stored in the repository. Stop the local PostgreSQL service with `docker compose down`.

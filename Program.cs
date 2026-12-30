@@ -1,6 +1,8 @@
+using FluentMigrator.Runner;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Npgsql;
 using Sentinel.Health;
+using Sentinel.Migrations;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,8 +18,24 @@ builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
 builder.Services
     .AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("postgresql", tags: ["ready"]);
+builder.Services
+    .AddFluentMigratorCore()
+    .ConfigureRunner(runner => runner
+        .AddPostgres()
+        .WithGlobalConnectionString(connectionString)
+        .ScanIn(typeof(InitialSentinelSchema).Assembly).For.Migrations())
+    .AddLogging(logging => logging.AddFluentMigratorConsole());
 
 var app = builder.Build();
+
+app.Logger.LogInformation("Applying pending database migrations.");
+using (var migrationScope = app.Services.CreateScope())
+{
+    migrationScope.ServiceProvider
+        .GetRequiredService<IMigrationRunner>()
+        .MigrateUp();
+}
+app.Logger.LogInformation("Database migrations are up to date.");
 
 if (!app.Environment.IsDevelopment())
 {
