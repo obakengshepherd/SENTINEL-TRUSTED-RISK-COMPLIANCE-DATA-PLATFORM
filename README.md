@@ -6,7 +6,7 @@ The .NET 10 application uses Razor Pages, Npgsql, PostgreSQL, and FluentMigrator
 
 ## Local development
 
-Requirements: .NET 10 SDK and Docker Desktop with Docker Compose.
+Requirements are: .NET 10 SDK and Docker Desktop with Docker Compose.
 
 In PowerShell, set a local-only password and start the PostgreSQL service:
 
