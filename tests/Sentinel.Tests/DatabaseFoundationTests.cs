@@ -57,6 +57,76 @@ public sealed class DatabaseFoundationTests : IDisposable
     }
 
     [Fact]
+    public async Task Ingestion_tables_match_the_approved_database_model()
+    {
+        var expectedColumns =
+            new Dictionary<string, Dictionary<string, (string DataType, bool IsNullable)>>
+            {
+                ["source_system"] = new()
+                {
+                    ["id"] = ("uuid", false),
+                    ["source_name"] = ("text", false),
+                    ["source_description"] = ("text", false)
+                },
+                ["risk_indicator"] = new()
+                {
+                    ["id"] = ("uuid", false),
+                    ["indicator_type"] = ("character varying", false),
+                    ["description"] = ("text", false),
+                    ["observed_at"] = ("timestamp with time zone", false),
+                    ["source_system_id"] = ("uuid", false)
+                },
+                ["alert"] = new()
+                {
+                    ["id"] = ("uuid", false),
+                    ["alert_reference"] = ("text", false),
+                    ["description"] = ("text", false),
+                    ["created_at"] = ("timestamp with time zone", false),
+                    ["status"] = ("character varying", false),
+                    ["risk_indicator_id"] = ("uuid", true)
+                }
+            };
+
+        foreach (var (tableName, expectedTableColumns) in expectedColumns)
+        {
+            var actualColumns = await ColumnsAsync(tableName);
+            Assert.Equal(expectedTableColumns.Count, actualColumns.Count);
+            foreach (var (columnName, expectedColumn) in expectedTableColumns)
+            {
+                Assert.True(
+                    actualColumns.TryGetValue(columnName, out var actualColumn),
+                    $"Missing column sentinel.{tableName}.{columnName}.");
+                Assert.Equal(expectedColumn.DataType, actualColumn.DataType);
+                Assert.Equal(expectedColumn.IsNullable, actualColumn.IsNullable);
+            }
+
+            Assert.Equal(
+                ["id"],
+                await PrimaryKeyColumnsAsync(tableName));
+        }
+
+        Assert.Equal(
+            [
+                "alert.risk_indicator_id->risk_indicator.id",
+                "risk_indicator.source_system_id->source_system.id"
+            ],
+            await ForeignKeyDefinitionsAsync());
+
+        var checkConstraints = await CheckConstraintsAsync();
+        Assert.Equal(2, checkConstraints.Count);
+        Assert.Contains(
+            checkConstraints,
+            check => check.TableName == "risk_indicator"
+                && check.Definition.Contains("indicator_type", StringComparison.OrdinalIgnoreCase)
+                && check.Definition.Contains("btrim", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(
+            checkConstraints,
+            check => check.TableName == "alert"
+                && check.Definition.Contains("status", StringComparison.OrdinalIgnoreCase)
+                && check.Definition.Contains("btrim", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task Rerunning_migrations_does_not_duplicate_schema_or_tracking()
     {
         RunMigrations();
@@ -163,6 +233,122 @@ public sealed class DatabaseFoundationTests : IDisposable
             connection);
         command.Parameters.AddWithValue("name", schemaName);
         return Convert.ToInt32(await command.ExecuteScalarAsync());
+    }
+
+    private async Task<Dictionary<string, (string DataType, bool IsNullable)>> ColumnsAsync(
+        string tableName)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT column_name, data_type, is_nullable
+            FROM information_schema.columns
+            WHERE table_schema = 'sentinel' AND table_name = @table_name
+            ORDER BY ordinal_position;
+            """,
+            connection);
+        command.Parameters.AddWithValue("table_name", tableName);
+
+        var columns = new Dictionary<string, (string DataType, bool IsNullable)>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            columns.Add(
+                reader.GetString(0),
+                (reader.GetString(1), reader.GetString(2) == "YES"));
+        }
+
+        return columns;
+    }
+
+    private async Task<string[]> PrimaryKeyColumnsAsync(string tableName)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT key_column.column_name
+            FROM information_schema.table_constraints AS table_constraint
+            JOIN information_schema.key_column_usage AS key_column
+              ON key_column.constraint_catalog = table_constraint.constraint_catalog
+             AND key_column.constraint_schema = table_constraint.constraint_schema
+             AND key_column.constraint_name = table_constraint.constraint_name
+             AND key_column.table_name = table_constraint.table_name
+            WHERE table_constraint.constraint_schema = 'sentinel'
+              AND table_constraint.table_name = @table_name
+              AND table_constraint.constraint_type = 'PRIMARY KEY'
+            ORDER BY key_column.ordinal_position;
+            """,
+            connection);
+        command.Parameters.AddWithValue("table_name", tableName);
+
+        var columns = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            columns.Add(reader.GetString(0));
+        }
+
+        return columns.ToArray();
+    }
+
+    private async Task<string[]> ForeignKeyDefinitionsAsync()
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT source.table_name || '.' || source.column_name || '->'
+                   || target.table_name || '.' || target.column_name
+            FROM information_schema.table_constraints AS table_constraint
+            JOIN information_schema.key_column_usage AS source
+              ON source.constraint_catalog = table_constraint.constraint_catalog
+             AND source.constraint_schema = table_constraint.constraint_schema
+             AND source.constraint_name = table_constraint.constraint_name
+             AND source.table_name = table_constraint.table_name
+            JOIN information_schema.constraint_column_usage AS target
+              ON target.constraint_catalog = table_constraint.constraint_catalog
+             AND target.constraint_schema = table_constraint.constraint_schema
+             AND target.constraint_name = table_constraint.constraint_name
+            WHERE table_constraint.constraint_schema = 'sentinel'
+              AND table_constraint.constraint_type = 'FOREIGN KEY'
+            ORDER BY source.table_name, source.column_name;
+            """,
+            connection);
+
+        var definitions = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            definitions.Add(reader.GetString(0));
+        }
+
+        return definitions.ToArray();
+    }
+
+    private async Task<List<(string TableName, string Definition)>> CheckConstraintsAsync()
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT table_relation.relname, pg_get_constraintdef(constraint_row.oid)
+            FROM pg_constraint AS constraint_row
+            JOIN pg_class AS table_relation
+              ON table_relation.oid = constraint_row.conrelid
+            JOIN pg_namespace AS table_schema
+              ON table_schema.oid = table_relation.relnamespace
+            WHERE table_schema.nspname = 'sentinel'
+              AND constraint_row.contype = 'c'
+            ORDER BY table_relation.relname;
+            """,
+            connection);
+
+        var definitions = new List<(string TableName, string Definition)>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            definitions.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        return definitions;
     }
 
     private void RunMigrations()

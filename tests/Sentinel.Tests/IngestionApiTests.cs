@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Npgsql;
 using Sentinel.Api.Contracts;
+using System.Text.Json.Nodes;
 
 namespace Sentinel.Tests;
 
@@ -38,10 +39,41 @@ public sealed class IngestionApiTests : IDisposable
     [Fact]
     public async Task Endpoints_create_and_persist_records_with_generated_ids()
     {
-        var sourceSystem = await CreateSourceSystemAsync();
-        var riskIndicator = await CreateRiskIndicatorAsync(sourceSystem.Id);
-        var alert = await CreateAlertAsync(riskIndicator.Id);
-        var unlinkedAlert = await CreateAlertAsync((Guid?)null);
+        var sourceRequest = new CreateSourceSystemRequest
+        {
+            SourceName = "Synthetic Persistence Feed",
+            SourceDescription = "Synthetic source used to verify persisted fields."
+        };
+        var sourceSystem = await CreateSourceSystemAsync(sourceRequest);
+        var observedAt = new DateTimeOffset(
+            2026, 1, 15, 10, 30, 0, TimeSpan.FromHours(2));
+        var indicatorRequest = new CreateRiskIndicatorRequest
+        {
+            IndicatorType = "synthetic-observation",
+            Description = "Synthetic persistence-test indicator.",
+            ObservedAt = observedAt,
+            SourceSystemId = sourceSystem.Id
+        };
+        var riskIndicator = await CreateRiskIndicatorAsync(indicatorRequest);
+        var createdAt = new DateTimeOffset(
+            2026, 1, 15, 10, 35, 0, TimeSpan.FromHours(2));
+        var alertRequest = new CreateAlertRequest
+        {
+            AlertReference = "SYN-PERSISTED-001",
+            Description = "Synthetic persistence-test alert.",
+            CreatedAt = createdAt,
+            Status = "open",
+            RiskIndicatorId = riskIndicator.Id
+        };
+        var alert = await CreateAlertAsync(alertRequest);
+        var unlinkedAlertRequest = new CreateAlertRequest
+        {
+            AlertReference = "SYN-PERSISTED-002",
+            Description = "Synthetic persistence-test alert without an indicator.",
+            CreatedAt = createdAt,
+            Status = "pending"
+        };
+        var unlinkedAlert = await CreateAlertAsync(unlinkedAlertRequest);
 
         Assert.NotEqual(Guid.Empty, sourceSystem.Id);
         Assert.NotEqual(Guid.Empty, riskIndicator.Id);
@@ -53,6 +85,11 @@ public sealed class IngestionApiTests : IDisposable
         Assert.True(await RecordExistsAsync("risk_indicator", riskIndicator.Id));
         Assert.True(await RecordExistsAsync("alert", alert.Id));
         Assert.True(await RecordExistsAsync("alert", unlinkedAlert.Id));
+
+        await AssertSourceSystemPersistedAsync(sourceSystem.Id, sourceRequest);
+        await AssertRiskIndicatorPersistedAsync(riskIndicator.Id, indicatorRequest);
+        await AssertAlertPersistedAsync(alert.Id, alertRequest);
+        await AssertAlertPersistedAsync(unlinkedAlert.Id, unlinkedAlertRequest);
     }
 
     [Fact]
@@ -158,6 +195,190 @@ public sealed class IngestionApiTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, alertResponse.StatusCode);
         Assert.Equal("application/problem+json",
             indicatorResponse.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(indicatorCount, await RecordCountAsync("risk_indicator"));
+        Assert.Equal(alertCount, await RecordCountAsync("alert"));
+    }
+
+    [Fact]
+    public async Task Database_constraints_enforce_required_fields_checks_and_references()
+    {
+        var sourceSystemId = Guid.NewGuid();
+        await ExecuteSqlAsync(
+            """
+            INSERT INTO sentinel.source_system (id, source_name, source_description)
+            VALUES (@id, 'Synthetic constraint source', 'Synthetic test fixture.');
+            """,
+            ("id", sourceSystemId));
+
+        var riskIndicatorId = Guid.NewGuid();
+        await ExecuteSqlAsync(
+            """
+            INSERT INTO sentinel.risk_indicator (
+                id, indicator_type, description, observed_at, source_system_id
+            )
+            VALUES (
+                @id, 'synthetic-observation', 'Synthetic test fixture.',
+                @observed_at, @source_system_id
+            );
+            """,
+            ("id", riskIndicatorId),
+            ("observed_at", DateTimeOffset.UtcNow),
+            ("source_system_id", sourceSystemId));
+
+        var unlinkedAlertId = Guid.NewGuid();
+        await ExecuteSqlAsync(
+            """
+            INSERT INTO sentinel.alert (
+                id, alert_reference, description, created_at, status, risk_indicator_id
+            )
+            VALUES (
+                @id, 'SYN-CONSTRAINT-001', 'Synthetic test fixture.',
+                @created_at, 'open', NULL
+            );
+            """,
+            ("id", unlinkedAlertId),
+            ("created_at", DateTimeOffset.UtcNow));
+        Assert.True(await AlertHasNoRiskIndicatorAsync(unlinkedAlertId));
+        var sourceCount = await RecordCountAsync("source_system");
+        var indicatorCount = await RecordCountAsync("risk_indicator");
+        var alertCount = await RecordCountAsync("alert");
+
+        var requiredColumns = new[]
+        {
+            (Table: "source_system", Column: "id", Id: sourceSystemId),
+            (Table: "source_system", Column: "source_name", Id: sourceSystemId),
+            (Table: "source_system", Column: "source_description", Id: sourceSystemId),
+            (Table: "risk_indicator", Column: "id", Id: riskIndicatorId),
+            (Table: "risk_indicator", Column: "indicator_type", Id: riskIndicatorId),
+            (Table: "risk_indicator", Column: "description", Id: riskIndicatorId),
+            (Table: "risk_indicator", Column: "observed_at", Id: riskIndicatorId),
+            (Table: "risk_indicator", Column: "source_system_id", Id: riskIndicatorId),
+            (Table: "alert", Column: "id", Id: unlinkedAlertId),
+            (Table: "alert", Column: "alert_reference", Id: unlinkedAlertId),
+            (Table: "alert", Column: "description", Id: unlinkedAlertId),
+            (Table: "alert", Column: "created_at", Id: unlinkedAlertId),
+            (Table: "alert", Column: "status", Id: unlinkedAlertId)
+        };
+        foreach (var (table, column, id) in requiredColumns)
+        {
+            await AssertSqlStateAsync(
+                $"UPDATE sentinel.{table} SET {column} = NULL WHERE id = @id;",
+                PostgresErrorCodes.NotNullViolation,
+                ("id", id));
+        }
+
+        await AssertSqlStateAsync(
+            """
+            UPDATE sentinel.risk_indicator SET indicator_type = '  ' WHERE id = @id;
+            """,
+            PostgresErrorCodes.CheckViolation,
+            ("id", riskIndicatorId));
+        await AssertSqlStateAsync(
+            "UPDATE sentinel.alert SET status = '' WHERE id = @id;",
+            PostgresErrorCodes.CheckViolation,
+            ("id", unlinkedAlertId));
+
+        await AssertSqlStateAsync(
+            """
+            INSERT INTO sentinel.risk_indicator (
+                id, indicator_type, description, observed_at, source_system_id
+            )
+            VALUES (
+                @id, 'synthetic-observation', 'Missing source fixture.',
+                @observed_at, @source_system_id
+            );
+            """,
+            PostgresErrorCodes.ForeignKeyViolation,
+            ("id", Guid.NewGuid()),
+            ("observed_at", DateTimeOffset.UtcNow),
+            ("source_system_id", Guid.NewGuid()));
+        await AssertSqlStateAsync(
+            """
+            INSERT INTO sentinel.alert (
+                id, alert_reference, description, created_at, status, risk_indicator_id
+            )
+            VALUES (
+                @id, 'SYN-MISSING-REFERENCE', 'Missing indicator fixture.',
+                @created_at, 'open', @risk_indicator_id
+            );
+            """,
+            PostgresErrorCodes.ForeignKeyViolation,
+            ("id", Guid.NewGuid()),
+            ("created_at", DateTimeOffset.UtcNow),
+            ("risk_indicator_id", Guid.NewGuid()));
+
+        Assert.Equal(sourceCount, await RecordCountAsync("source_system"));
+        Assert.Equal(indicatorCount, await RecordCountAsync("risk_indicator"));
+        Assert.Equal(alertCount, await RecordCountAsync("alert"));
+    }
+
+    [Fact]
+    public async Task Missing_null_and_blank_required_values_do_not_create_records()
+    {
+        var sourceSystem = await CreateSourceSystemAsync();
+        var sourceCount = await RecordCountAsync("source_system");
+        var indicatorCount = await RecordCountAsync("risk_indicator");
+        var alertCount = await RecordCountAsync("alert");
+        var requests = new[]
+        {
+            (
+                Route: "/api/v1/source-systems",
+                Payload: new JsonObject
+                {
+                    ["sourceName"] = "Synthetic validation feed",
+                    ["sourceDescription"] = "Synthetic required-value validation."
+                },
+                RequiredProperties: new[] { "sourceName", "sourceDescription" }
+            ),
+            (
+                Route: "/api/v1/risk-indicators",
+                Payload: new JsonObject
+                {
+                    ["indicatorType"] = "synthetic-observation",
+                    ["description"] = "Synthetic required-value validation.",
+                    ["observedAt"] = "2026-01-15T10:30:00Z",
+                    ["sourceSystemId"] = sourceSystem.Id.ToString()
+                },
+                RequiredProperties: new[]
+                {
+                    "indicatorType", "description", "observedAt", "sourceSystemId"
+                }
+            ),
+            (
+                Route: "/api/v1/alerts",
+                Payload: new JsonObject
+                {
+                    ["alertReference"] = "SYN-VALIDATION-001",
+                    ["description"] = "Synthetic required-value validation.",
+                    ["createdAt"] = "2026-01-15T10:30:00Z",
+                    ["status"] = "open"
+                },
+                RequiredProperties: new[]
+                {
+                    "alertReference", "description", "createdAt", "status"
+                }
+            )
+        };
+
+        foreach (var (route, payload, requiredProperties) in requests)
+        {
+            foreach (var property in requiredProperties)
+            {
+                var missing = payload.DeepClone().AsObject();
+                missing.Remove(property);
+                await AssertBadRequestAsync(route, missing);
+
+                var nullValue = payload.DeepClone().AsObject();
+                nullValue[property] = null;
+                await AssertBadRequestAsync(route, nullValue);
+
+                var blank = payload.DeepClone().AsObject();
+                blank[property] = " ";
+                await AssertBadRequestAsync(route, blank);
+            }
+        }
+
+        Assert.Equal(sourceCount, await RecordCountAsync("source_system"));
         Assert.Equal(indicatorCount, await RecordCountAsync("risk_indicator"));
         Assert.Equal(alertCount, await RecordCountAsync("alert"));
     }
@@ -294,6 +515,131 @@ public sealed class IngestionApiTests : IDisposable
         var body = await response.Content.ReadFromJsonAsync<TResponse>();
         Assert.NotNull(body);
         return body;
+    }
+
+    private async Task AssertSourceSystemPersistedAsync(
+        Guid id,
+        CreateSourceSystemRequest request)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, source_name, source_description
+            FROM sentinel.source_system WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", id);
+
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(id, reader.GetGuid(0));
+        Assert.Equal(request.SourceName, reader.GetString(1));
+        Assert.Equal(request.SourceDescription, reader.GetString(2));
+    }
+
+    private async Task AssertRiskIndicatorPersistedAsync(
+        Guid id,
+        CreateRiskIndicatorRequest request)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, indicator_type, description, observed_at, source_system_id
+            FROM sentinel.risk_indicator WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", id);
+
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(id, reader.GetGuid(0));
+        Assert.Equal(request.IndicatorType, reader.GetString(1));
+        Assert.Equal(request.Description, reader.GetString(2));
+        Assert.Equal(
+            request.ObservedAt!.Value.ToUniversalTime().UtcDateTime,
+            reader.GetDateTime(3));
+        Assert.Equal(request.SourceSystemId, reader.GetGuid(4));
+    }
+
+    private async Task AssertAlertPersistedAsync(
+        Guid id,
+        CreateAlertRequest request)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, alert_reference, description, created_at, status, risk_indicator_id
+            FROM sentinel.alert WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", id);
+
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(id, reader.GetGuid(0));
+        Assert.Equal(request.AlertReference, reader.GetString(1));
+        Assert.Equal(request.Description, reader.GetString(2));
+        Assert.Equal(
+            request.CreatedAt!.Value.ToUniversalTime().UtcDateTime,
+            reader.GetDateTime(3));
+        Assert.Equal(request.Status, reader.GetString(4));
+        var persistedRiskIndicatorId =
+            reader.IsDBNull(5) ? (Guid?)null : reader.GetGuid(5);
+        Assert.Equal(request.RiskIndicatorId, persistedRiskIndicatorId);
+    }
+
+    private async Task AssertBadRequestAsync(string route, JsonObject payload)
+    {
+        using var response = await _client.PostAsJsonAsync(route, payload);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    private async Task ExecuteSqlAsync(
+        string sql,
+        params (string Name, object Value)[] parameters)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
+
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private async Task AssertSqlStateAsync(
+        string sql,
+        string expectedSqlState,
+        params (string Name, object Value)[] parameters)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
+
+        var exception = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await command.ExecuteNonQueryAsync();
+        });
+        Assert.Equal(expectedSqlState, exception.SqlState);
+    }
+
+    private async Task<bool> AlertHasNoRiskIndicatorAsync(Guid alertId)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT risk_indicator_id IS NULL
+            FROM sentinel.alert
+            WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", alertId);
+        return (bool)(await command.ExecuteScalarAsync()
+            ?? throw new InvalidOperationException("The alert null-link query returned no result."));
     }
 
     private async Task<int> RecordCountAsync(string tableName)
