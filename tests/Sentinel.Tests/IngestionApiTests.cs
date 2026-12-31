@@ -432,6 +432,293 @@ public sealed class IngestionApiTests : IDisposable
         Assert.True(await RecordExistsAsync("alert", secondAlert.Id));
     }
 
+    [Fact]
+    public async Task Get_endpoints_return_records_and_report_missing_records()
+    {
+        var sourceSystem = await CreateSourceSystemAsync();
+        var riskIndicator = await CreateRiskIndicatorAsync(new CreateRiskIndicatorRequest
+        {
+            IndicatorType = "synthetic-observation",
+            Description = "Synthetic retrieval detail test.",
+            ObservedAt = new DateTimeOffset(
+                2026, 4, 5, 10, 30, 0, TimeSpan.Zero),
+            SourceSystemId = sourceSystem.Id
+        });
+        var linkedAlert = await CreateAlertAsync(new CreateAlertRequest
+        {
+            AlertReference = "SYN-DETAIL-001",
+            Description = "Synthetic linked alert retrieval test.",
+            CreatedAt = new DateTimeOffset(
+                2026, 4, 5, 10, 35, 0, TimeSpan.Zero),
+            Status = "open",
+            RiskIndicatorId = riskIndicator.Id
+        });
+        var unlinkedAlert = await CreateAlertAsync(new CreateAlertRequest
+        {
+            AlertReference = "SYN-DETAIL-002",
+            Description = "Synthetic unlinked alert retrieval test.",
+            CreatedAt = new DateTimeOffset(
+                2026, 4, 5, 10, 40, 0, TimeSpan.Zero),
+            Status = "pending"
+        });
+
+        var storedSource = await GetSuccessResponseAsync<SourceSystemResponse>(
+            $"/api/v1/source-systems/{sourceSystem.Id}");
+        var storedIndicator = await GetSuccessResponseAsync<RiskIndicatorResponse>(
+            $"/api/v1/risk-indicators/{riskIndicator.Id}");
+        var storedLinkedAlert = await GetSuccessResponseAsync<AlertResponse>(
+            $"/api/v1/alerts/{linkedAlert.Id}");
+        var storedUnlinkedAlert = await GetSuccessResponseAsync<AlertResponse>(
+            $"/api/v1/alerts/{unlinkedAlert.Id}");
+
+        Assert.Equal(sourceSystem, storedSource);
+        Assert.Equal(riskIndicator, storedIndicator);
+        Assert.Equal(linkedAlert, storedLinkedAlert);
+        Assert.Equal(unlinkedAlert, storedUnlinkedAlert);
+        Assert.Equal(sourceSystem.Id, storedIndicator.SourceSystemId);
+        Assert.Equal(riskIndicator.Id, storedLinkedAlert.RiskIndicatorId);
+        Assert.Null(storedUnlinkedAlert.RiskIndicatorId);
+
+        await AssertGetStatusAsync(
+            $"/api/v1/source-systems/{Guid.NewGuid()}",
+            HttpStatusCode.NotFound);
+        await AssertGetStatusAsync(
+            $"/api/v1/risk-indicators/{Guid.NewGuid()}",
+            HttpStatusCode.NotFound);
+        await AssertGetStatusAsync(
+            $"/api/v1/alerts/{Guid.NewGuid()}",
+            HttpStatusCode.NotFound);
+        await AssertGetStatusAsync(
+            "/api/v1/source-systems/not-a-uuid",
+            HttpStatusCode.BadRequest);
+        await AssertGetStatusAsync(
+            "/api/v1/risk-indicators/not-a-uuid",
+            HttpStatusCode.BadRequest);
+        await AssertGetStatusAsync(
+            "/api/v1/alerts/not-a-uuid",
+            HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task Source_system_filtering_pagination_and_ordering_are_deterministic()
+    {
+        var name = $"RetrievalSource{Guid.NewGuid():N}";
+        var created = new List<SourceSystemResponse>();
+        for (var index = 0; index < 3; index++)
+        {
+            created.Add(await CreateSourceSystemAsync(new CreateSourceSystemRequest
+            {
+                SourceName = name,
+                SourceDescription = $"Synthetic retrieval record {index}."
+            }));
+        }
+
+        await CreateSourceSystemAsync(new CreateSourceSystemRequest
+        {
+            SourceName = $"Unrelated{Guid.NewGuid():N}",
+            SourceDescription = "Synthetic unrelated retrieval record."
+        });
+
+        var expectedIds = created
+            .Select(item => item.Id)
+            .OrderBy(id => id.ToString("D"), StringComparer.Ordinal)
+            .ToArray();
+        var filtered = await GetPageAsync<SourceSystemResponse>(
+            $"/api/v1/source-systems?sourceName={Uri.EscapeDataString(name.ToUpperInvariant())}&limit=2&offset=1");
+
+        Assert.Equal(3, filtered.TotalCount);
+        Assert.Equal(2, filtered.Limit);
+        Assert.Equal(1, filtered.Offset);
+        Assert.Equal(expectedIds.Skip(1).Take(2), filtered.Items.Select(item => item.Id));
+
+        var defaults = await GetPageAsync<SourceSystemResponse>(
+            $"/api/v1/source-systems?sourceName={Uri.EscapeDataString(name)}");
+        Assert.Equal(20, defaults.Limit);
+        Assert.Equal(0, defaults.Offset);
+        Assert.Equal(3, defaults.TotalCount);
+        Assert.Equal(3, defaults.Items.Count);
+
+        var maximumLimit = await GetPageAsync<SourceSystemResponse>(
+            $"/api/v1/source-systems?sourceName={Uri.EscapeDataString(name)}&limit=100");
+        Assert.Equal(100, maximumLimit.Limit);
+        Assert.Equal(3, maximumLimit.TotalCount);
+
+        var singleItem = await GetPageAsync<SourceSystemResponse>(
+            $"/api/v1/source-systems?sourceName={Uri.EscapeDataString(name)}&limit=1");
+        Assert.Single(singleItem.Items);
+
+        var beyondResults = await GetPageAsync<SourceSystemResponse>(
+            $"/api/v1/source-systems?sourceName={Uri.EscapeDataString(name)}&limit=2&offset=3");
+        Assert.Empty(beyondResults.Items);
+        Assert.Equal(3, beyondResults.TotalCount);
+
+        var empty = await GetPageAsync<SourceSystemResponse>(
+            $"/api/v1/source-systems?sourceName=missing-{Guid.NewGuid():N}");
+        Assert.Empty(empty.Items);
+        Assert.Equal(0, empty.TotalCount);
+    }
+
+    [Fact]
+    public async Task Risk_indicator_filters_are_combined_and_results_are_ordered()
+    {
+        var sourceSystem = await CreateSourceSystemAsync();
+        var otherSourceSystem = await CreateSourceSystemAsync();
+        var typeToken = $"RiskType{Guid.NewGuid():N}";
+        var baseTime = new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.Zero);
+        var matching = new List<RiskIndicatorResponse>();
+
+        foreach (var observedAt in new[] { baseTime, baseTime, baseTime.AddDays(1) })
+        {
+            matching.Add(await CreateRiskIndicatorAsync(new CreateRiskIndicatorRequest
+            {
+                IndicatorType = typeToken,
+                Description = "Synthetic matching retrieval record.",
+                ObservedAt = observedAt,
+                SourceSystemId = sourceSystem.Id
+            }));
+        }
+
+        await CreateRiskIndicatorAsync(new CreateRiskIndicatorRequest
+        {
+            IndicatorType = $"OtherType{Guid.NewGuid():N}",
+            Description = "Synthetic indicator excluded by type filter.",
+            ObservedAt = baseTime.AddDays(2),
+            SourceSystemId = sourceSystem.Id
+        });
+        await CreateRiskIndicatorAsync(new CreateRiskIndicatorRequest
+        {
+            IndicatorType = typeToken,
+            Description = "Synthetic indicator excluded by source filter.",
+            ObservedAt = baseTime.AddDays(3),
+            SourceSystemId = otherSourceSystem.Id
+        });
+
+        var expectedIds = matching
+            .OrderByDescending(item => item.ObservedAt)
+            .ThenBy(item => item.Id.ToString("D"), StringComparer.Ordinal)
+            .Select(item => item.Id)
+            .ToArray();
+        var query =
+            $"/api/v1/risk-indicators?sourceSystemId={sourceSystem.Id}&indicatorType={Uri.EscapeDataString(typeToken.ToUpperInvariant())}";
+        var page = await GetPageAsync<RiskIndicatorResponse>($"{query}&limit=2&offset=1");
+
+        Assert.Equal(3, page.TotalCount);
+        Assert.Equal(2, page.Limit);
+        Assert.Equal(1, page.Offset);
+        Assert.Equal(expectedIds.Skip(1).Take(2), page.Items.Select(item => item.Id));
+        Assert.All(page.Items, item => Assert.Equal(sourceSystem.Id, item.SourceSystemId));
+
+        var defaults = await GetPageAsync<RiskIndicatorResponse>(query);
+        Assert.Equal(20, defaults.Limit);
+        Assert.Equal(0, defaults.Offset);
+        Assert.Equal(3, defaults.TotalCount);
+
+        var maximumLimit = await GetPageAsync<RiskIndicatorResponse>($"{query}&limit=100");
+        Assert.Equal(100, maximumLimit.Limit);
+        Assert.Equal(3, maximumLimit.TotalCount);
+
+        var empty = await GetPageAsync<RiskIndicatorResponse>(
+            $"/api/v1/risk-indicators?sourceSystemId={sourceSystem.Id}&indicatorType=missing-{Guid.NewGuid():N}");
+        Assert.Empty(empty.Items);
+        Assert.Equal(0, empty.TotalCount);
+    }
+
+    [Fact]
+    public async Task Alert_filters_are_combined_and_results_are_ordered()
+    {
+        var sourceSystem = await CreateSourceSystemAsync();
+        var matchingIndicator = await CreateRiskIndicatorAsync(sourceSystem.Id);
+        var otherIndicator = await CreateRiskIndicatorAsync(sourceSystem.Id);
+        var statusToken = $"ReviewStatus{Guid.NewGuid():N}";
+        var baseTime = new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero);
+        var matching = new List<AlertResponse>();
+
+        foreach (var createdAt in new[] { baseTime, baseTime, baseTime.AddDays(1) })
+        {
+            matching.Add(await CreateAlertAsync(new CreateAlertRequest
+            {
+                AlertReference = $"SYN-{Guid.NewGuid():N}",
+                Description = "Synthetic matching retrieval alert.",
+                CreatedAt = createdAt,
+                Status = statusToken,
+                RiskIndicatorId = matchingIndicator.Id
+            }));
+        }
+
+        await CreateAlertAsync(new CreateAlertRequest
+        {
+            AlertReference = $"SYN-{Guid.NewGuid():N}",
+            Description = "Synthetic alert excluded by indicator filter.",
+            CreatedAt = baseTime.AddDays(2),
+            Status = statusToken,
+            RiskIndicatorId = otherIndicator.Id
+        });
+        await CreateAlertAsync(new CreateAlertRequest
+        {
+            AlertReference = $"SYN-{Guid.NewGuid():N}",
+            Description = "Synthetic alert excluded by status filter.",
+            CreatedAt = baseTime.AddDays(3),
+            Status = "different-status",
+            RiskIndicatorId = matchingIndicator.Id
+        });
+
+        var expectedIds = matching
+            .OrderByDescending(item => item.CreatedAt)
+            .ThenBy(item => item.Id.ToString("D"), StringComparer.Ordinal)
+            .Select(item => item.Id)
+            .ToArray();
+        var query =
+            $"/api/v1/alerts?status={Uri.EscapeDataString(statusToken.ToUpperInvariant())}&riskIndicatorId={matchingIndicator.Id}";
+        var page = await GetPageAsync<AlertResponse>($"{query}&limit=2&offset=1");
+
+        Assert.Equal(3, page.TotalCount);
+        Assert.Equal(2, page.Limit);
+        Assert.Equal(1, page.Offset);
+        Assert.Equal(expectedIds.Skip(1).Take(2), page.Items.Select(item => item.Id));
+        Assert.All(page.Items, item =>
+            Assert.Equal(matchingIndicator.Id, item.RiskIndicatorId));
+
+        var defaults = await GetPageAsync<AlertResponse>(query);
+        Assert.Equal(20, defaults.Limit);
+        Assert.Equal(0, defaults.Offset);
+        Assert.Equal(3, defaults.TotalCount);
+
+        var maximumLimit = await GetPageAsync<AlertResponse>($"{query}&limit=100");
+        Assert.Equal(100, maximumLimit.Limit);
+        Assert.Equal(3, maximumLimit.TotalCount);
+
+        var empty = await GetPageAsync<AlertResponse>(
+            $"/api/v1/alerts?status=missing-{Guid.NewGuid():N}");
+        Assert.Empty(empty.Items);
+        Assert.Equal(0, empty.TotalCount);
+    }
+
+    [Fact]
+    public async Task Retrieval_rejects_invalid_filters_and_pagination()
+    {
+        var invalidRequests = new[]
+        {
+            "/api/v1/source-systems?sourceName=",
+            "/api/v1/source-systems?sourceName=%20",
+            "/api/v1/risk-indicators?sourceSystemId=not-a-uuid",
+            "/api/v1/risk-indicators?indicatorType=%20",
+            "/api/v1/alerts?riskIndicatorId=not-a-uuid",
+            "/api/v1/alerts?status=%20",
+            "/api/v1/source-systems?limit=not-an-integer",
+            "/api/v1/source-systems?limit=0",
+            "/api/v1/risk-indicators?limit=101",
+            "/api/v1/alerts?limit=-1",
+            "/api/v1/source-systems?offset=-1",
+            "/api/v1/risk-indicators?offset=not-an-integer",
+            "/api/v1/alerts?offset=2147483648"
+        };
+
+        foreach (var requestUri in invalidRequests)
+        {
+            await AssertGetStatusAsync(requestUri, HttpStatusCode.BadRequest);
+        }
+    }
+
     public void Dispose()
     {
         _client.Dispose();
@@ -515,6 +802,28 @@ public sealed class IngestionApiTests : IDisposable
         var body = await response.Content.ReadFromJsonAsync<TResponse>();
         Assert.NotNull(body);
         return body;
+    }
+
+    private async Task<PagedResponse<TItem>> GetPageAsync<TItem>(string requestUri)
+    {
+        using var response = await _client.GetAsync(requestUri);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await ReadResponseAsync<PagedResponse<TItem>>(response);
+    }
+
+    private async Task<TResponse> GetSuccessResponseAsync<TResponse>(string requestUri)
+    {
+        using var response = await _client.GetAsync(requestUri);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await ReadResponseAsync<TResponse>(response);
+    }
+
+    private async Task AssertGetStatusAsync(
+        string requestUri,
+        HttpStatusCode expectedStatus)
+    {
+        using var response = await _client.GetAsync(requestUri);
+        Assert.Equal(expectedStatus, response.StatusCode);
     }
 
     private async Task AssertSourceSystemPersistedAsync(

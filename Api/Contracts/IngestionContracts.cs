@@ -79,3 +79,10 @@ public sealed record AlertResponse(
     DateTimeOffset CreatedAt,
     string Status,
     Guid? RiskIndicatorId);
+
+/// <summary>A paginated collection of records matching a retrieval request.</summary>
+public sealed record PagedResponse<T>(
+    IReadOnlyList<T> Items,
+    int Limit,
+    int Offset,
+    long TotalCount);

@@ -4,6 +4,9 @@ namespace Sentinel.Api;
 
 internal static class RequestValidation
 {
+    public const int DefaultPageLimit = 20;
+    public const int MaximumPageLimit = 100;
+
     public static Dictionary<string, string[]> Validate(object? request)
     {
         if (request is null)
@@ -61,5 +64,35 @@ internal static class RequestValidation
             : [];
         messages.Add(message);
         errors[jsonPropertyName] = messages.ToArray();
+    }
+
+    public static Dictionary<string, string[]> ValidateRetrievalQuery(
+        int? limit,
+        int? offset,
+        params (string Name, string? Value)[] textFilters)
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        if (limit is < 1 or > MaximumPageLimit)
+        {
+            AddError(
+                errors,
+                nameof(limit),
+                $"Limit must be between 1 and {MaximumPageLimit}.");
+        }
+
+        if (offset is < 0)
+        {
+            AddError(errors, nameof(offset), "Offset must be zero or greater.");
+        }
+
+        foreach (var (name, value) in textFilters)
+        {
+            if (value is not null && string.IsNullOrWhiteSpace(value))
+            {
+                AddError(errors, name, "Text filters must not be empty or whitespace.");
+            }
+        }
+
+        return errors;
     }
 }
