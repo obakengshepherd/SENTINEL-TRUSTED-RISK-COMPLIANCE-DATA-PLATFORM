@@ -1,0 +1,85 @@
+@page
+@model Sentinel.Pages.RiskIndicators.IndexModel
+@{
+    ViewData["Title"] = "Risk indicators";
+    var previousOffset = Math.Max(0, Model.Offset - Model.Limit);
+    var nextOffset = Model.Offset + Model.Limit;
+}
+
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">Signals</p>
+        <h1>Risk indicators</h1>
+        <p class="text-muted">Review recorded observations and their source systems.</p>
+    </div>
+</div>
+
+@if (Model.PageError is not null)
+{
+    <div class="alert alert-danger" role="alert">@Model.PageError</div>
+}
+
+<form method="get" class="filter-panel row g-3 align-items-end mb-4">
+    <div class="col-md-5">
+        <label for="sourceSystemId" class="form-label">Source system ID</label>
+        <input id="sourceSystemId" name="sourceSystemId" value="@Model.SourceSystemId" class="form-control" />
+    </div>
+    <div class="col-md-4">
+        <label for="indicatorType" class="form-label">Indicator type</label>
+        <input id="indicatorType" name="indicatorType" value="@Model.IndicatorType" class="form-control" />
+    </div>
+    <div class="col-md-2">
+        <label for="limit" class="form-label">Records per page</label>
+        <input id="limit" name="limit" type="number" min="1" max="100" value="@Model.Limit" class="form-control" />
+    </div>
+    <input type="hidden" name="offset" value="0" />
+    <div class="col-md-auto">
+        <button type="submit" class="btn btn-primary">Apply filters</button>
+        <a class="btn btn-outline-secondary" asp-page="./Index">Clear</a>
+    </div>
+</form>
+
+@if (Model.PageError is null)
+{
+    <p class="result-count">@Model.Results.TotalCount matching risk indicators</p>
+    @if (Model.Results.Items.Count == 0)
+    {
+        <div class="empty-state">
+            <h2>No risk indicators found</h2>
+            <p>Try changing or clearing the filters.</p>
+        </div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table review-table">
+                <thead><tr><th>Observed</th><th>Type</th><th>Description</th><th>Source system</th><th>Identifier</th></tr></thead>
+                <tbody>
+                @foreach (var item in Model.Results.Items)
+                {
+                    <tr>
+                        <td>@item.ObservedAt.ToString("u")</td>
+                        <td><a asp-page="./Details" asp-route-id="@item.Id">@item.IndicatorType</a></td>
+                        <td>@item.Description</td>
+                        <td><a asp-page="/SourceSystems/Details" asp-route-id="@item.SourceSystemId">@item.SourceSystemId</a></td>
+                        <td class="identifier">@item.Id</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        <nav class="pagination-row" aria-label="Risk indicator pages">
+            <span>Showing @(Model.Offset + 1)–@(Model.Offset + Model.Results.Items.Count) of @Model.Results.TotalCount</span>
+            <div class="btn-group">
+                @if (Model.Offset > 0)
+                {
+                    <a class="btn btn-outline-primary" asp-page="./Index" asp-route-sourceSystemId="@Model.SourceSystemId" asp-route-indicatorType="@Model.IndicatorType" asp-route-limit="@Model.Limit" asp-route-offset="@previousOffset">Previous</a>
+                }
+                @if (nextOffset < Model.Results.TotalCount)
+                {
+                    <a class="btn btn-outline-primary" asp-page="./Index" asp-route-sourceSystemId="@Model.SourceSystemId" asp-route-indicatorType="@Model.IndicatorType" asp-route-limit="@Model.Limit" asp-route-offset="@nextOffset">Next</a>
+                }
+            </div>
+        </nav>
+    }
+}

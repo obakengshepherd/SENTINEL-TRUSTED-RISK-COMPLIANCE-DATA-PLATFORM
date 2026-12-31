@@ -1,0 +1,95 @@
+@page
+@model Sentinel.Pages.Alerts.IndexModel
+@{
+    ViewData["Title"] = "Alerts";
+    var previousOffset = Math.Max(0, Model.Offset - Model.Limit);
+    var nextOffset = Model.Offset + Model.Limit;
+}
+
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">Attention</p>
+        <h1>Alerts</h1>
+        <p class="text-muted">Review items raised for attention and their related indicators.</p>
+    </div>
+</div>
+
+@if (Model.PageError is not null)
+{
+    <div class="alert alert-danger" role="alert">@Model.PageError</div>
+}
+
+<form method="get" class="filter-panel row g-3 align-items-end mb-4">
+    <div class="col-md-5">
+        <label for="status" class="form-label">Status</label>
+        <input id="status" name="status" value="@Model.Status" class="form-control" />
+    </div>
+    <div class="col-md-4">
+        <label for="riskIndicatorId" class="form-label">Risk indicator ID</label>
+        <input id="riskIndicatorId" name="riskIndicatorId" value="@Model.RiskIndicatorId" class="form-control" />
+    </div>
+    <div class="col-md-2">
+        <label for="limit" class="form-label">Records per page</label>
+        <input id="limit" name="limit" type="number" min="1" max="100" value="@Model.Limit" class="form-control" />
+    </div>
+    <input type="hidden" name="offset" value="0" />
+    <div class="col-md-auto">
+        <button type="submit" class="btn btn-primary">Apply filters</button>
+        <a class="btn btn-outline-secondary" asp-page="./Index">Clear</a>
+    </div>
+</form>
+
+@if (Model.PageError is null)
+{
+    <p class="result-count">@Model.Results.TotalCount matching alerts</p>
+    @if (Model.Results.Items.Count == 0)
+    {
+        <div class="empty-state">
+            <h2>No alerts found</h2>
+            <p>Try changing or clearing the filters.</p>
+        </div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table review-table">
+                <thead><tr><th>Created</th><th>Reference</th><th>Description</th><th>Status</th><th>Risk indicator</th><th>Identifier</th></tr></thead>
+                <tbody>
+                @foreach (var item in Model.Results.Items)
+                {
+                    <tr>
+                        <td>@item.CreatedAt.ToString("u")</td>
+                        <td><a asp-page="./Details" asp-route-id="@item.Id">@item.AlertReference</a></td>
+                        <td>@item.Description</td>
+                        <td><span class="status-pill">@item.Status</span></td>
+                        <td>
+                            @if (item.RiskIndicatorId is Guid indicatorId)
+                            {
+                                <a asp-page="/RiskIndicators/Details" asp-route-id="@indicatorId">@indicatorId</a>
+                            }
+                            else
+                            {
+                                <span class="text-muted">Not linked</span>
+                            }
+                        </td>
+                        <td class="identifier">@item.Id</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        <nav class="pagination-row" aria-label="Alert pages">
+            <span>Showing @(Model.Offset + 1)–@(Model.Offset + Model.Results.Items.Count) of @Model.Results.TotalCount</span>
+            <div class="btn-group">
+                @if (Model.Offset > 0)
+                {
+                    <a class="btn btn-outline-primary" asp-page="./Index" asp-route-status="@Model.Status" asp-route-riskIndicatorId="@Model.RiskIndicatorId" asp-route-limit="@Model.Limit" asp-route-offset="@previousOffset">Previous</a>
+                }
+                @if (nextOffset < Model.Results.TotalCount)
+                {
+                    <a class="btn btn-outline-primary" asp-page="./Index" asp-route-status="@Model.Status" asp-route-riskIndicatorId="@Model.RiskIndicatorId" asp-route-limit="@Model.Limit" asp-route-offset="@nextOffset">Next</a>
+                }
+            </div>
+        </nav>
+    }
+}

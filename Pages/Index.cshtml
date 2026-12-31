@@ -1,11 +1,40 @@
 @page
 @model IndexModel
 @{
-    ViewData["Title"] = "Sentinel";
+    ViewData["Title"] = "Home";
 }
 
-<div class="text-center">
-    <h1>Sentinel</h1>
-    <p class="lead">Trusted Risk &amp; Compliance Data Platform</p>
-    <p>Sentinel application foundation</p>
+<section class="sentinel-hero">
+    <p class="eyebrow">Trusted Risk &amp; Compliance Data Platform</p>
+    <h1>Review trusted information</h1>
+    <p class="lead">Browse source systems, risk indicators, and alerts in one place.</p>
+</section>
+
+<div class="row g-4 mt-2">
+    <div class="col-md-4">
+        <a class="review-card" asp-page="/SourceSystems/Index">
+            <span class="eyebrow">Origins</span>
+            <h2>Source systems</h2>
+            <p>Review where risk and compliance information originated.</p>
+            <span class="card-link">Browse source systems <span aria-hidden="true">→</span></span>
+        </a>
+    </div>
+    <div class="col-md-4">
+        <a class="review-card" asp-page="/RiskIndicators/Index">
+            <span class="eyebrow">Signals</span>
+            <h2>Risk indicators</h2>
+            <p>Explore recorded observations and their source systems.</p>
+            <span class="card-link">Browse risk indicators <span aria-hidden="true">→</span></span>
+        </a>
+    </div>
+    <div class="col-md-4">
+        <a class="review-card" asp-page="/Alerts/Index">
+            <span class="eyebrow">Attention</span>
+            <h2>Alerts</h2>
+            <p>Review items raised for attention and their related indicators.</p>
+            <span class="card-link">Browse alerts <span aria-hidden="true">→</span></span>
+        </a>
+    </div>
 </div>
+
+<p class="text-muted mt-4 mb-0">Read-only review interface. No automated decisions are made.</p>

@@ -719,6 +719,143 @@ public sealed class IngestionApiTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Review_interface_renders_all_seven_pages_and_relationship_links()
+    {
+        var sourceSystem = await CreateSourceSystemAsync(new CreateSourceSystemRequest
+        {
+            SourceName = $"Review UI Source {Guid.NewGuid():N}",
+            SourceDescription = "Synthetic source used by the review interface test."
+        });
+        var riskIndicator = await CreateRiskIndicatorAsync(new CreateRiskIndicatorRequest
+        {
+            IndicatorType = "ui-observation",
+            Description = "Synthetic risk indicator displayed by the review interface.",
+            ObservedAt = new DateTimeOffset(2026, 5, 10, 9, 30, 0, TimeSpan.Zero),
+            SourceSystemId = sourceSystem.Id
+        });
+        var alert = await CreateAlertAsync(new CreateAlertRequest
+        {
+            AlertReference = "SYN-UI-001",
+            Description = "Synthetic alert displayed by the review interface.",
+            CreatedAt = new DateTimeOffset(2026, 5, 10, 10, 0, 0, TimeSpan.Zero),
+            Status = "open",
+            RiskIndicatorId = riskIndicator.Id
+        });
+
+        var home = await GetPageHtmlAsync("/");
+        Assert.Contains("Review trusted information", home);
+        Assert.Contains("/SourceSystems", home);
+        Assert.Contains("/RiskIndicators", home);
+        Assert.Contains("/Alerts", home);
+
+        var sourceList = await GetPageHtmlAsync(
+            $"/SourceSystems?sourceName={Uri.EscapeDataString(sourceSystem.SourceName)}");
+        Assert.Contains(sourceSystem.SourceName, sourceList);
+        Assert.Contains(sourceSystem.SourceDescription, sourceList);
+        Assert.Contains($"/SourceSystems/Details/{sourceSystem.Id}", sourceList);
+
+        var sourceDetails = await GetPageHtmlAsync($"/SourceSystems/Details/{sourceSystem.Id}");
+        Assert.Contains(sourceSystem.SourceName, sourceDetails);
+        Assert.Contains(sourceSystem.SourceDescription, sourceDetails);
+
+        var indicatorList = await GetPageHtmlAsync(
+            $"/RiskIndicators?sourceSystemId={sourceSystem.Id}&indicatorType=ui-observation");
+        Assert.Contains(riskIndicator.Description, indicatorList);
+        Assert.Contains($"/RiskIndicators/Details/{riskIndicator.Id}", indicatorList);
+        Assert.Contains($"/SourceSystems/Details/{sourceSystem.Id}", indicatorList);
+
+        var indicatorDetails = await GetPageHtmlAsync(
+            $"/RiskIndicators/Details/{riskIndicator.Id}");
+        Assert.Contains(riskIndicator.Description, indicatorDetails);
+        Assert.Contains($"/SourceSystems/Details/{sourceSystem.Id}", indicatorDetails);
+
+        var alertList = await GetPageHtmlAsync(
+            $"/Alerts?status=op&riskIndicatorId={riskIndicator.Id}");
+        Assert.Contains(alert.Description, alertList);
+        Assert.Contains($"/Alerts/Details/{alert.Id}", alertList);
+        Assert.Contains($"/RiskIndicators/Details/{riskIndicator.Id}", alertList);
+
+        var alertDetails = await GetPageHtmlAsync($"/Alerts/Details/{alert.Id}");
+        Assert.Contains(alert.Description, alertDetails);
+        Assert.Contains(alert.AlertReference, alertDetails);
+        Assert.Contains($"/RiskIndicators/Details/{riskIndicator.Id}", alertDetails);
+    }
+
+    [Fact]
+    public async Task Review_interface_preserves_filters_on_pagination_and_handles_empty_invalid_and_missing()
+    {
+        var sourceName = $"Paged Review Source {Guid.NewGuid():N}";
+        await CreateSourceSystemAsync(new CreateSourceSystemRequest
+        {
+            SourceName = sourceName,
+            SourceDescription = "Synthetic pagination fixture one."
+        });
+        await CreateSourceSystemAsync(new CreateSourceSystemRequest
+        {
+            SourceName = sourceName,
+            SourceDescription = "Synthetic pagination fixture two."
+        });
+
+        var pagedResponse = await _client.GetAsync(
+            $"/SourceSystems?sourceName={Uri.EscapeDataString(sourceName)}&limit=1");
+        Assert.Equal(HttpStatusCode.OK, pagedResponse.StatusCode);
+        var pagedHtml = await pagedResponse.Content.ReadAsStringAsync();
+        Assert.Contains("2 matching source systems", pagedHtml);
+        Assert.Contains("sourceName=", pagedHtml);
+        Assert.Contains("offset=1", pagedHtml);
+
+        var emptyHtml = await GetPageHtmlAsync(
+            $"/Alerts?status=no-match-{Guid.NewGuid():N}");
+        Assert.Contains("No alerts found", emptyHtml);
+
+        using var invalidFilter = await _client.GetAsync("/SourceSystems?sourceName=%20");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidFilter.StatusCode);
+        Assert.Contains(
+            "Source name filter cannot be empty",
+            await invalidFilter.Content.ReadAsStringAsync());
+
+        using var invalidPage = await _client.GetAsync("/RiskIndicators?limit=101");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidPage.StatusCode);
+        Assert.Contains(
+            "Limit must be between 1 and 100",
+            await invalidPage.Content.ReadAsStringAsync());
+
+        using var invalidId = await _client.GetAsync("/Alerts/Details/not-a-uuid");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidId.StatusCode);
+        Assert.Contains(
+            "identifier is not a valid UUID",
+            await invalidId.Content.ReadAsStringAsync());
+
+        using var missingId = await _client.GetAsync(
+            $"/RiskIndicators/Details/{Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.NotFound, missingId.StatusCode);
+        Assert.Contains(
+            "requested risk indicator was not found",
+            await missingId.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Review_interface_displays_a_safe_message_for_database_errors()
+    {
+        await ExecuteSqlAsync(
+            "ALTER TABLE sentinel.source_system RENAME TO source_system_review_test_unavailable;");
+
+        try
+        {
+            using var response = await _client.GetAsync("/SourceSystems");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Contains(
+                "Source systems could not be loaded",
+                await response.Content.ReadAsStringAsync());
+        }
+        finally
+        {
+            await ExecuteSqlAsync(
+                "ALTER TABLE sentinel.source_system_review_test_unavailable RENAME TO source_system;");
+        }
+    }
+
     public void Dispose()
     {
         _client.Dispose();
@@ -824,6 +961,13 @@ public sealed class IngestionApiTests : IDisposable
     {
         using var response = await _client.GetAsync(requestUri);
         Assert.Equal(expectedStatus, response.StatusCode);
+    }
+
+    private async Task<string> GetPageHtmlAsync(string requestUri)
+    {
+        using var response = await _client.GetAsync(requestUri);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadAsStringAsync();
     }
 
     private async Task AssertSourceSystemPersistedAsync(

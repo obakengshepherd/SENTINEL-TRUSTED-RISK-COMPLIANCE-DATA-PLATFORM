@@ -1,6 +1,6 @@
 # Sentinel
 
-Sentinel currently provides an ASP.NET Core Razor Pages foundation targeting .NET 10, Npgsql PostgreSQL connectivity, and liveness/readiness health checks. Database initialization uses [FluentMigrator](https://github.com/fluentmigrator/fluentmigrator), an established .NET migration runner. The current ingestion foundation includes three PostgreSQL tables—`source_system`, `risk_indicator`, and `alert`—and the `POST /api/v1/source-systems`, `POST /api/v1/risk-indicators`, and `POST /api/v1/alerts` endpoints. Read-only list and detail `GET` endpoints are also available for all three resources, with optional filters and pagination. Investigation, Evidence, and Review Outcome are planned but not yet implemented.
+Sentinel currently provides a read-only Razor Pages review interface on .NET 10, Npgsql PostgreSQL connectivity, and liveness/readiness health checks. Database initialization uses [FluentMigrator](https://github.com/fluentmigrator/fluentmigrator), an established .NET migration runner. The ingestion foundation includes three PostgreSQL tables—`source_system`, `risk_indicator`, and `alert`—and `POST` endpoints for each resource. Read-only list and detail `GET` endpoints and corresponding review pages are available for all three resources, with optional filters and pagination. Investigation, Evidence, and Review Outcome are planned but not yet implemented.
 
 ## Local development
 
