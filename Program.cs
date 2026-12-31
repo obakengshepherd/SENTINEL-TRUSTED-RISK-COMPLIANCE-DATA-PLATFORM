@@ -66,6 +66,9 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions
 app.MapSourceSystemEndpoints();
 app.MapRiskIndicatorEndpoints();
 app.MapAlertEndpoints();
+app.MapInvestigationEndpoints();
+app.MapEvidenceEndpoints();
+app.MapReviewOutcomeEndpoints();
 
 app.Run();
 

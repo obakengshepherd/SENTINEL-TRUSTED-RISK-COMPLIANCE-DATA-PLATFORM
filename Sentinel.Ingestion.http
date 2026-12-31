@@ -34,6 +34,7 @@ Content-Type: application/json
 }
 
 ### Create an alert linked to an indicator
+# @name createAlert
 POST {{baseUrl}}/api/v1/alerts
 Content-Type: application/json
 
@@ -53,3 +54,58 @@ Content-Type: application/json
   "sourceName": " ",
   "sourceDescription": "Synthetic invalid request."
 }
+
+### Open a synthetic investigation linked to the synthetic alert
+# @name createInvestigation
+POST {{baseUrl}}/api/v1/investigations
+Content-Type: application/json
+
+{
+  "reference": "SYN-INV-001",
+  "assignedReviewer": "Synthetic Reviewer",
+  "status": "open",
+  "openedAt": "2026-01-15T11:00:00Z",
+  "alertId": "{{createAlert.response.body.$.id}}"
+}
+
+### List investigations
+GET {{baseUrl}}/api/v1/investigations?limit=20&offset=0
+
+### Get the created investigation
+GET {{baseUrl}}/api/v1/investigations/{{createInvestigation.response.body.$.id}}
+
+### Record synthetic evidence for the investigation
+# @name createEvidence
+POST {{baseUrl}}/api/v1/investigations/{{createInvestigation.response.body.$.id}}/evidence
+Content-Type: application/json
+
+{
+  "evidenceType": "synthetic-document",
+  "description": "Synthetic information recorded for local demonstration.",
+  "sourceReference": "SYN-EVIDENCE-001",
+  "recordedAt": "2026-01-15T11:15:00Z"
+}
+
+### List evidence for the investigation
+GET {{baseUrl}}/api/v1/investigations/{{createInvestigation.response.body.$.id}}/evidence?limit=20&offset=0
+
+### Get the created evidence
+GET {{baseUrl}}/api/v1/evidence/{{createEvidence.response.body.$.id}}
+
+### Record a synthetic review outcome
+# @name createOutcome
+POST {{baseUrl}}/api/v1/investigations/{{createInvestigation.response.body.$.id}}/outcomes
+Content-Type: application/json
+
+{
+  "outcomeType": "synthetic-review",
+  "rationale": "Synthetic rationale for the local demonstration.",
+  "reviewer": "Synthetic Reviewer",
+  "decidedAt": "2026-01-15T12:00:00Z"
+}
+
+### List outcomes for the investigation
+GET {{baseUrl}}/api/v1/investigations/{{createInvestigation.response.body.$.id}}/outcomes?limit=20&offset=0
+
+### Get the created review outcome
+GET {{baseUrl}}/api/v1/outcomes/{{createOutcome.response.body.$.id}}

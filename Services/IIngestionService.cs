@@ -47,4 +47,47 @@ public interface IIngestionService
     Task<AlertResponse?> GetAlertByIdAsync(
         Guid id,
         CancellationToken cancellationToken);
+
+    Task<InvestigationResponse?> CreateInvestigationAsync(
+        CreateInvestigationRequest request,
+        CancellationToken cancellationToken);
+
+    Task<PagedResponse<InvestigationResponse>> GetInvestigationsAsync(
+        int limit,
+        int offset,
+        CancellationToken cancellationToken);
+
+    Task<InvestigationResponse?> GetInvestigationByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken);
+
+    Task<EvidenceResponse?> CreateEvidenceAsync(
+        Guid investigationId,
+        CreateEvidenceRequest request,
+        CancellationToken cancellationToken);
+
+    Task<PagedResponse<EvidenceResponse>?> GetEvidenceForInvestigationAsync(
+        Guid investigationId,
+        int limit,
+        int offset,
+        CancellationToken cancellationToken);
+
+    Task<EvidenceResponse?> GetEvidenceByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken);
+
+    Task<ReviewOutcomeResponse?> CreateReviewOutcomeAsync(
+        Guid investigationId,
+        CreateReviewOutcomeRequest request,
+        CancellationToken cancellationToken);
+
+    Task<PagedResponse<ReviewOutcomeResponse>?> GetOutcomesForInvestigationAsync(
+        Guid investigationId,
+        int limit,
+        int offset,
+        CancellationToken cancellationToken);
+
+    Task<ReviewOutcomeResponse?> GetReviewOutcomeByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken);
 }

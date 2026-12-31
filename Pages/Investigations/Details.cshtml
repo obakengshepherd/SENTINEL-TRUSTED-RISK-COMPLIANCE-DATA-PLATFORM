@@ -1,0 +1,81 @@
+@page "{id}"
+@model Sentinel.Pages.Investigations.DetailsModel
+@{
+    ViewData["Title"] = "Investigation details";
+}
+
+<a class="back-link" asp-page="./Index">← Investigations</a>
+<p class="eyebrow mt-4">Review</p>
+<h1>Investigation details</h1>
+
+@if (Model.PageError is not null)
+{
+    <div class="alert alert-danger mt-4" role="alert">@Model.PageError</div>
+}
+else if (Model.Investigation is not null)
+{
+    <dl class="detail-card mt-4">
+        <dt>Reference</dt><dd>@Model.Investigation.Reference</dd>
+        <dt>Assigned reviewer</dt><dd>@Model.Investigation.AssignedReviewer</dd>
+        <dt>Status</dt><dd><span class="status-pill">@Model.Investigation.Status</span></dd>
+        <dt>Opened</dt><dd>@Model.Investigation.OpenedAt.ToString("u")</dd>
+        <dt>Alert</dt>
+        <dd>
+            @if (Model.Investigation.AlertId is Guid alertId)
+            {
+                <a asp-page="/Alerts/Details" asp-route-id="@alertId">@alertId</a>
+            }
+            else
+            {
+                <span class="text-muted">Not linked</span>
+            }
+        </dd>
+        <dt>Identifier</dt><dd class="identifier">@Model.Investigation.Id</dd>
+    </dl>
+
+    <div class="page-heading mt-5">
+        <div><h2>Evidence</h2><p class="result-count mb-0">@Model.Evidence.Count recorded items</p></div>
+        <a class="btn btn-outline-primary" asp-page="/Evidence/Create" asp-route-investigationId="@Model.Investigation.Id">Record evidence</a>
+    </div>
+    @if (Model.Evidence.Count == 0)
+    {
+        <div class="empty-state"><p>No evidence has been recorded for this investigation.</p></div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table review-table">
+                <thead><tr><th>Recorded</th><th>Evidence type</th><th>Description</th><th>Source reference</th><th>Identifier</th></tr></thead>
+                <tbody>
+                @foreach (var item in Model.Evidence)
+                {
+                    <tr><td>@item.RecordedAt.ToString("u")</td><td>@item.EvidenceType</td><td>@item.Description</td><td>@item.SourceReference</td><td class="identifier">@item.Id</td></tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <div class="page-heading mt-5">
+        <div><h2>Review outcomes</h2><p class="result-count mb-0">@Model.Outcomes.Count recorded outcomes</p></div>
+        <a class="btn btn-outline-primary" asp-page="/Outcomes/Create" asp-route-investigationId="@Model.Investigation.Id">Record outcome</a>
+    </div>
+    @if (Model.Outcomes.Count == 0)
+    {
+        <div class="empty-state"><p>No review outcomes have been recorded for this investigation.</p></div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table review-table">
+                <thead><tr><th>Decided</th><th>Outcome type</th><th>Rationale</th><th>Reviewer</th><th>Identifier</th></tr></thead>
+                <tbody>
+                @foreach (var item in Model.Outcomes)
+                {
+                    <tr><td>@item.DecidedAt.ToString("u")</td><td>@item.OutcomeType</td><td>@item.Rationale</td><td>@item.Reviewer</td><td class="identifier">@item.Id</td></tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+}

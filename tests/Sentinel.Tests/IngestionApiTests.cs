@@ -500,6 +500,510 @@ public sealed class IngestionApiTests : IDisposable
     }
 
     [Fact]
+    public async Task Investigation_evidence_and_outcome_endpoints_create_and_retrieve_records()
+    {
+        var startingInvestigationCount = await RecordCountAsync("investigation");
+        var alert = await CreateAlertAsync((Guid?)null);
+        var openedAt = new DateTimeOffset(
+            2098, 4, 5, 10, 30, 0, TimeSpan.FromHours(2));
+        var linkedRequest = new CreateInvestigationRequest
+        {
+            Reference = $"SYN-INV-{Guid.NewGuid():N}",
+            AssignedReviewer = "Synthetic Reviewer A",
+            Status = "review-in-progress",
+            OpenedAt = openedAt,
+            AlertId = alert.Id
+        };
+        var linkedInvestigation = await CreateInvestigationAsync(linkedRequest);
+        var unlinkedRequest = new CreateInvestigationRequest
+        {
+            Reference = $"SYN-INV-{Guid.NewGuid():N}",
+            AssignedReviewer = "Synthetic Reviewer B",
+            Status = "awaiting-review",
+            OpenedAt = openedAt
+        };
+        var unlinkedInvestigation = await CreateInvestigationAsync(unlinkedRequest);
+
+        Assert.NotEqual(Guid.Empty, linkedInvestigation.Id);
+        Assert.Equal(alert.Id, linkedInvestigation.AlertId);
+        Assert.Null(unlinkedInvestigation.AlertId);
+        await AssertInvestigationPersistedAsync(linkedInvestigation.Id, linkedRequest);
+        await AssertInvestigationPersistedAsync(unlinkedInvestigation.Id, unlinkedRequest);
+
+        var evidenceTimestamp = new DateTimeOffset(
+            2098, 4, 6, 10, 0, 0, TimeSpan.Zero);
+        var evidenceRequests = Enumerable.Range(1, 3)
+            .Select(index => new CreateEvidenceRequest
+            {
+                EvidenceType = $"synthetic-evidence-{index}",
+                Description = $"Synthetic evidence description {index}.",
+                SourceReference = $"SYN-SOURCE-{index}",
+                RecordedAt = evidenceTimestamp,
+            })
+            .ToArray();
+        var evidence = new List<EvidenceResponse>();
+        foreach (var request in evidenceRequests)
+        {
+            var created = await CreateEvidenceAsync(linkedInvestigation.Id, request);
+            evidence.Add(created);
+            await AssertEvidencePersistedAsync(created.Id, request, linkedInvestigation.Id);
+        }
+
+        var outcomeTimestamp = new DateTimeOffset(
+            2098, 4, 7, 11, 15, 0, TimeSpan.FromHours(-4));
+        var outcomeRequests = Enumerable.Range(1, 3)
+            .Select(index => new CreateReviewOutcomeRequest
+            {
+                OutcomeType = $"synthetic-outcome-{index}",
+                Rationale = $"Synthetic review rationale {index}.",
+                Reviewer = $"Synthetic Reviewer {index}",
+                DecidedAt = outcomeTimestamp
+            })
+            .ToArray();
+        var outcomes = new List<ReviewOutcomeResponse>();
+        foreach (var request in outcomeRequests)
+        {
+            var created = await CreateReviewOutcomeAsync(
+                linkedInvestigation.Id,
+                request);
+            outcomes.Add(created);
+            await AssertReviewOutcomePersistedAsync(
+                created.Id,
+                request,
+                linkedInvestigation.Id);
+        }
+
+        Assert.Equal(
+            linkedInvestigation,
+            await GetSuccessResponseAsync<InvestigationResponse>(
+                $"/api/v1/investigations/{linkedInvestigation.Id}"));
+        Assert.Equal(
+            unlinkedInvestigation,
+            await GetSuccessResponseAsync<InvestigationResponse>(
+                $"/api/v1/investigations/{unlinkedInvestigation.Id}"));
+        Assert.Equal(
+            evidence[0],
+            await GetSuccessResponseAsync<EvidenceResponse>(
+                $"/api/v1/evidence/{evidence[0].Id}"));
+        Assert.Equal(
+            outcomes[0],
+            await GetSuccessResponseAsync<ReviewOutcomeResponse>(
+                $"/api/v1/outcomes/{outcomes[0].Id}"));
+
+        var investigationList = await GetPageAsync<InvestigationResponse>(
+            "/api/v1/investigations?limit=2");
+        Assert.Equal(startingInvestigationCount + 2, investigationList.TotalCount);
+        Assert.Equal(20, (await GetPageAsync<InvestigationResponse>(
+            "/api/v1/investigations")).Limit);
+        Assert.Equal(0, investigationList.Offset);
+        Assert.Equal(
+            new[] { linkedInvestigation.Id, unlinkedInvestigation.Id }
+                .OrderBy(id => id.ToString("D"), StringComparer.Ordinal),
+            investigationList.Items.Select(item => item.Id));
+        Assert.Equal(100, (await GetPageAsync<InvestigationResponse>(
+            "/api/v1/investigations?limit=100")).Limit);
+
+        var evidencePage = await GetPageAsync<EvidenceResponse>(
+            $"/api/v1/investigations/{linkedInvestigation.Id}/evidence?limit=2&offset=1");
+        Assert.Equal(3, evidencePage.TotalCount);
+        Assert.Equal(2, evidencePage.Limit);
+        Assert.Equal(1, evidencePage.Offset);
+        Assert.Equal(
+            evidence.Select(item => item.Id)
+                .OrderBy(id => id.ToString("D"), StringComparer.Ordinal)
+                .Skip(1)
+                .Take(2),
+            evidencePage.Items.Select(item => item.Id));
+        Assert.All(evidencePage.Items, item =>
+            Assert.Equal(linkedInvestigation.Id, item.InvestigationId));
+        var allEvidence = await GetPageAsync<EvidenceResponse>(
+            $"/api/v1/investigations/{linkedInvestigation.Id}/evidence");
+        Assert.Equal(20, allEvidence.Limit);
+        Assert.Equal(evidence.Count, allEvidence.Items.Count);
+        Assert.Equal(100, (await GetPageAsync<EvidenceResponse>(
+            $"/api/v1/investigations/{linkedInvestigation.Id}/evidence?limit=100")).Limit);
+        var emptyEvidencePage = await GetPageAsync<EvidenceResponse>(
+            $"/api/v1/investigations/{linkedInvestigation.Id}/evidence?limit=2&offset=3");
+        Assert.Empty(emptyEvidencePage.Items);
+        Assert.Equal(evidence.Count, emptyEvidencePage.TotalCount);
+        var unlinkedEvidence = await GetPageAsync<EvidenceResponse>(
+            $"/api/v1/investigations/{unlinkedInvestigation.Id}/evidence");
+        Assert.Empty(unlinkedEvidence.Items);
+        Assert.Equal(0, unlinkedEvidence.TotalCount);
+
+        var outcomePage = await GetPageAsync<ReviewOutcomeResponse>(
+            $"/api/v1/investigations/{linkedInvestigation.Id}/outcomes?limit=2&offset=1");
+        Assert.Equal(3, outcomePage.TotalCount);
+        Assert.Equal(2, outcomePage.Limit);
+        Assert.Equal(1, outcomePage.Offset);
+        Assert.Equal(
+            outcomes.Select(item => item.Id)
+                .OrderBy(id => id.ToString("D"), StringComparer.Ordinal)
+                .Skip(1)
+                .Take(2),
+            outcomePage.Items.Select(item => item.Id));
+        Assert.All(outcomePage.Items, item =>
+            Assert.Equal(linkedInvestigation.Id, item.InvestigationId));
+        Assert.Equal(
+            outcomes.Count,
+            (await GetPageAsync<ReviewOutcomeResponse>(
+                $"/api/v1/investigations/{linkedInvestigation.Id}/outcomes")).Items.Count);
+        Assert.Equal(100, (await GetPageAsync<ReviewOutcomeResponse>(
+            $"/api/v1/investigations/{linkedInvestigation.Id}/outcomes?limit=100")).Limit);
+        var emptyOutcomePage = await GetPageAsync<ReviewOutcomeResponse>(
+            $"/api/v1/investigations/{linkedInvestigation.Id}/outcomes?limit=2&offset=3");
+        Assert.Empty(emptyOutcomePage.Items);
+        Assert.Equal(outcomes.Count, emptyOutcomePage.TotalCount);
+        var unlinkedOutcomes = await GetPageAsync<ReviewOutcomeResponse>(
+            $"/api/v1/investigations/{unlinkedInvestigation.Id}/outcomes");
+        Assert.Empty(unlinkedOutcomes.Items);
+        Assert.Equal(0, unlinkedOutcomes.TotalCount);
+
+        await AssertGetStatusAsync(
+            $"/api/v1/investigations/{Guid.NewGuid()}",
+            HttpStatusCode.NotFound);
+        await AssertGetStatusAsync(
+            $"/api/v1/investigations/{Guid.NewGuid()}/evidence",
+            HttpStatusCode.NotFound);
+        await AssertGetStatusAsync(
+            $"/api/v1/investigations/{Guid.NewGuid()}/outcomes",
+            HttpStatusCode.NotFound);
+        await AssertGetStatusAsync(
+            $"/api/v1/evidence/{Guid.NewGuid()}",
+            HttpStatusCode.NotFound);
+        await AssertGetStatusAsync(
+            $"/api/v1/outcomes/{Guid.NewGuid()}",
+            HttpStatusCode.NotFound);
+        await AssertGetStatusAsync(
+            "/api/v1/investigations/not-a-uuid",
+            HttpStatusCode.BadRequest);
+        await AssertGetStatusAsync(
+            "/api/v1/evidence/not-a-uuid",
+            HttpStatusCode.BadRequest);
+        await AssertGetStatusAsync(
+            "/api/v1/outcomes/not-a-uuid",
+            HttpStatusCode.BadRequest);
+        await AssertGetStatusAsync(
+            $"/api/v1/investigations/{linkedInvestigation.Id}/evidence?limit=101",
+            HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task Investigation_related_api_validation_and_missing_references_do_not_insert()
+    {
+        var alert = await CreateAlertAsync((Guid?)null);
+        var investigationCount = await RecordCountAsync("investigation");
+        var evidenceCount = await RecordCountAsync("evidence");
+        var outcomeCount = await RecordCountAsync("review_outcome");
+        var requests = new[]
+        {
+            (
+                Route: "/api/v1/investigations",
+                Payload: new JsonObject
+                {
+                    ["reference"] = "SYN-VALIDATION",
+                    ["assignedReviewer"] = "Synthetic reviewer",
+                    ["status"] = "open",
+                    ["openedAt"] = "2026-01-15T10:30:00Z"
+                },
+                RequiredProperties: new[]
+                {
+                    "reference", "assignedReviewer", "status", "openedAt"
+                }),
+            (
+                Route: "/api/v1/investigations/00000000-0000-0000-0000-000000000001/evidence",
+                Payload: new JsonObject
+                {
+                    ["evidenceType"] = "synthetic-document",
+                    ["description"] = "Synthetic required-value validation.",
+                    ["sourceReference"] = "SYN-REF",
+                    ["recordedAt"] = "2026-01-15T10:30:00Z"
+                },
+                RequiredProperties: new[]
+                {
+                    "evidenceType", "description", "sourceReference", "recordedAt"
+                }),
+            (
+                Route: "/api/v1/investigations/00000000-0000-0000-0000-000000000001/outcomes",
+                Payload: new JsonObject
+                {
+                    ["outcomeType"] = "synthetic-review",
+                    ["rationale"] = "Synthetic required-value validation.",
+                    ["reviewer"] = "Synthetic reviewer",
+                    ["decidedAt"] = "2026-01-15T10:30:00Z"
+                },
+                RequiredProperties: new[]
+                {
+                    "outcomeType", "rationale", "reviewer", "decidedAt"
+                })
+        };
+
+        foreach (var (route, payload, requiredProperties) in requests)
+        {
+            foreach (var property in requiredProperties)
+            {
+                var missing = payload.DeepClone().AsObject();
+                missing.Remove(property);
+                await AssertBadRequestAsync(route, missing);
+
+                var nullValue = payload.DeepClone().AsObject();
+                nullValue[property] = null;
+                await AssertBadRequestAsync(route, nullValue);
+
+                var blank = payload.DeepClone().AsObject();
+                blank[property] = " ";
+                await AssertBadRequestAsync(route, blank);
+            }
+        }
+
+        var invalidAlert = await _client.PostAsJsonAsync(
+            "/api/v1/investigations",
+            new CreateInvestigationRequest
+            {
+                Reference = "SYN-INVALID-ALERT",
+                AssignedReviewer = "Synthetic reviewer",
+                Status = "open",
+                OpenedAt = DateTimeOffset.UtcNow,
+                AlertId = Guid.Empty
+            });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidAlert.StatusCode);
+
+        var missingAlert = await _client.PostAsJsonAsync(
+            "/api/v1/investigations",
+            new CreateInvestigationRequest
+            {
+                Reference = "SYN-MISSING-ALERT",
+                AssignedReviewer = "Synthetic reviewer",
+                Status = "open",
+                OpenedAt = DateTimeOffset.UtcNow,
+                AlertId = Guid.NewGuid()
+            });
+        Assert.Equal(HttpStatusCode.NotFound, missingAlert.StatusCode);
+
+        var missingInvestigationId = Guid.NewGuid();
+        using var evidenceBody = JsonContent.Create(new CreateEvidenceRequest
+        {
+            EvidenceType = "synthetic-document",
+            Description = "Synthetic evidence with no parent.",
+            SourceReference = "SYN-MISSING-PARENT",
+            RecordedAt = DateTimeOffset.UtcNow
+        });
+        var missingEvidenceParent = await _client.PostAsync(
+            $"/api/v1/investigations/{missingInvestigationId}/evidence",
+            evidenceBody);
+        using var outcomeBody = JsonContent.Create(new CreateReviewOutcomeRequest
+        {
+            OutcomeType = "synthetic-review",
+            Rationale = "Synthetic outcome with no parent.",
+            Reviewer = "Synthetic reviewer",
+            DecidedAt = DateTimeOffset.UtcNow
+        });
+        var missingOutcomeParent = await _client.PostAsync(
+            $"/api/v1/investigations/{missingInvestigationId}/outcomes",
+            outcomeBody);
+        Assert.Equal(HttpStatusCode.NotFound, missingEvidenceParent.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, missingOutcomeParent.StatusCode);
+
+        Assert.Equal(investigationCount, await RecordCountAsync("investigation"));
+        Assert.Equal(evidenceCount, await RecordCountAsync("evidence"));
+        Assert.Equal(outcomeCount, await RecordCountAsync("review_outcome"));
+        Assert.True(await RecordExistsAsync("alert", alert.Id));
+    }
+
+    [Fact]
+    public async Task Investigation_evidence_and_outcome_tables_enforce_database_constraints()
+    {
+        var alert = await CreateAlertAsync((Guid?)null);
+        var investigation = await CreateInvestigationAsync(new CreateInvestigationRequest
+        {
+            Reference = $"SYN-CONSTRAINT-{Guid.NewGuid():N}",
+            AssignedReviewer = "Synthetic constraint reviewer",
+            Status = "open",
+            OpenedAt = DateTimeOffset.UtcNow,
+            AlertId = alert.Id
+        });
+        var evidence = await CreateEvidenceAsync(
+            investigation.Id,
+            new CreateEvidenceRequest
+            {
+                EvidenceType = "synthetic-constraint",
+                Description = "Synthetic evidence for constraint verification.",
+                SourceReference = "SYN-CONSTRAINT-EVIDENCE",
+                RecordedAt = DateTimeOffset.UtcNow
+            });
+        var outcome = await CreateReviewOutcomeAsync(
+            investigation.Id,
+            new CreateReviewOutcomeRequest
+            {
+                OutcomeType = "synthetic-constraint",
+                Rationale = "Synthetic outcome for constraint verification.",
+                Reviewer = "Synthetic constraint reviewer",
+                DecidedAt = DateTimeOffset.UtcNow
+            });
+
+        var requiredColumns = new[]
+        {
+            (Table: "investigation", Column: "id", Id: investigation.Id),
+            (Table: "investigation", Column: "reference", Id: investigation.Id),
+            (Table: "investigation", Column: "assigned_reviewer", Id: investigation.Id),
+            (Table: "investigation", Column: "status", Id: investigation.Id),
+            (Table: "investigation", Column: "opened_at", Id: investigation.Id),
+            (Table: "evidence", Column: "id", Id: evidence.Id),
+            (Table: "evidence", Column: "evidence_type", Id: evidence.Id),
+            (Table: "evidence", Column: "description", Id: evidence.Id),
+            (Table: "evidence", Column: "source_reference", Id: evidence.Id),
+            (Table: "evidence", Column: "recorded_at", Id: evidence.Id),
+            (Table: "evidence", Column: "investigation_id", Id: evidence.Id),
+            (Table: "review_outcome", Column: "id", Id: outcome.Id),
+            (Table: "review_outcome", Column: "outcome_type", Id: outcome.Id),
+            (Table: "review_outcome", Column: "rationale", Id: outcome.Id),
+            (Table: "review_outcome", Column: "reviewer", Id: outcome.Id),
+            (Table: "review_outcome", Column: "decided_at", Id: outcome.Id),
+            (Table: "review_outcome", Column: "investigation_id", Id: outcome.Id)
+        };
+        foreach (var (table, column, id) in requiredColumns)
+        {
+            await AssertSqlStateAsync(
+                $"UPDATE sentinel.{table} SET {column} = NULL WHERE id = @id;",
+                PostgresErrorCodes.NotNullViolation,
+                ("id", id));
+        }
+
+        await AssertSqlStateAsync(
+            "UPDATE sentinel.investigation SET status = '  ' WHERE id = @id;",
+            PostgresErrorCodes.CheckViolation,
+            ("id", investigation.Id));
+        await AssertSqlStateAsync(
+            "UPDATE sentinel.evidence SET evidence_type = '' WHERE id = @id;",
+            PostgresErrorCodes.CheckViolation,
+            ("id", evidence.Id));
+        await AssertSqlStateAsync(
+            "UPDATE sentinel.review_outcome SET outcome_type = ' ' WHERE id = @id;",
+            PostgresErrorCodes.CheckViolation,
+            ("id", outcome.Id));
+
+        await AssertSqlStateAsync(
+            """
+            INSERT INTO sentinel.investigation (
+                id, reference, assigned_reviewer, status, opened_at, alert_id
+            )
+            VALUES (
+                @id, 'SYN-MISSING-ALERT', 'Synthetic reviewer',
+                'open', @opened_at, @alert_id
+            );
+            """,
+            PostgresErrorCodes.ForeignKeyViolation,
+            ("id", Guid.NewGuid()),
+            ("opened_at", DateTimeOffset.UtcNow),
+            ("alert_id", Guid.NewGuid()));
+        await AssertSqlStateAsync(
+            """
+            INSERT INTO sentinel.evidence (
+                id, evidence_type, description, source_reference,
+                recorded_at, investigation_id
+            )
+            VALUES (
+                @id, 'synthetic-document', 'Missing parent fixture.',
+                'SYN-MISSING-PARENT', @recorded_at, @investigation_id
+            );
+            """,
+            PostgresErrorCodes.ForeignKeyViolation,
+            ("id", Guid.NewGuid()),
+            ("recorded_at", DateTimeOffset.UtcNow),
+            ("investigation_id", Guid.NewGuid()));
+        await AssertSqlStateAsync(
+            """
+            INSERT INTO sentinel.review_outcome (
+                id, outcome_type, rationale, reviewer, decided_at, investigation_id
+            )
+            VALUES (
+                @id, 'synthetic-outcome', 'Missing parent fixture.',
+                'Synthetic reviewer', @decided_at, @investigation_id
+            );
+            """,
+            PostgresErrorCodes.ForeignKeyViolation,
+            ("id", Guid.NewGuid()),
+            ("decided_at", DateTimeOffset.UtcNow),
+            ("investigation_id", Guid.NewGuid()));
+
+        Assert.True(await RecordExistsAsync("investigation", investigation.Id));
+        Assert.True(await RecordExistsAsync("evidence", evidence.Id));
+        Assert.True(await RecordExistsAsync("review_outcome", outcome.Id));
+    }
+
+    [Fact]
+    public async Task Investigation_review_pages_render_forms_related_records_and_safe_errors()
+    {
+        var alert = await CreateAlertAsync((Guid?)null);
+        var investigation = await CreateInvestigationAsync(new CreateInvestigationRequest
+        {
+            Reference = $"SYN-UI-INV-{Guid.NewGuid():N}",
+            AssignedReviewer = "Synthetic UI reviewer",
+            Status = "open",
+            OpenedAt = new DateTimeOffset(2026, 8, 1, 9, 0, 0, TimeSpan.Zero),
+            AlertId = alert.Id
+        });
+        var evidence = await CreateEvidenceAsync(
+            investigation.Id,
+            new CreateEvidenceRequest
+            {
+                EvidenceType = "synthetic-note",
+                Description = "Evidence visible on the investigation page.",
+                SourceReference = "SYN-UI-EVIDENCE",
+                RecordedAt = new DateTimeOffset(2026, 8, 1, 10, 0, 0, TimeSpan.Zero)
+            });
+        var outcome = await CreateReviewOutcomeAsync(
+            investigation.Id,
+            new CreateReviewOutcomeRequest
+            {
+                OutcomeType = "synthetic-review",
+                Rationale = "Outcome rationale visible on the investigation page.",
+                Reviewer = "Synthetic UI reviewer",
+                DecidedAt = new DateTimeOffset(2026, 8, 1, 11, 0, 0, TimeSpan.Zero)
+            });
+
+        var home = await GetPageHtmlAsync("/");
+        Assert.Contains("/Investigations", home);
+
+        var investigationList = await GetPageHtmlAsync("/Investigations");
+        Assert.Contains(investigation.Reference, investigationList);
+        Assert.Contains($"/Investigations/Details/{investigation.Id}", investigationList);
+
+        var investigationDetails = await GetPageHtmlAsync(
+            $"/Investigations/Details/{investigation.Id}");
+        Assert.Contains(investigation.Reference, investigationDetails);
+        Assert.Contains($"/Alerts/Details/{alert.Id}", investigationDetails);
+        Assert.Contains(evidence.Description, investigationDetails);
+        Assert.Contains(outcome.Rationale, investigationDetails);
+        Assert.Contains($"/Evidence/Create/{investigation.Id}", investigationDetails);
+        Assert.Contains($"/Outcomes/Create/{investigation.Id}", investigationDetails);
+
+        var investigationCreate = await GetPageHtmlAsync("/Investigations/Create");
+        Assert.Contains("Assigned reviewer", investigationCreate);
+        Assert.Contains("Optional alert ID", investigationCreate);
+
+        var evidenceCreate = await GetPageHtmlAsync(
+            $"/Evidence/Create/{investigation.Id}");
+        Assert.Contains("Record evidence", evidenceCreate);
+        Assert.Contains("Source reference", evidenceCreate);
+
+        var outcomeCreate = await GetPageHtmlAsync(
+            $"/Outcomes/Create/{investigation.Id}");
+        Assert.Contains("Record review outcome", outcomeCreate);
+        Assert.Contains("Rationale", outcomeCreate);
+
+        using var invalidDetails = await _client.GetAsync(
+            "/Investigations/Details/not-a-uuid");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidDetails.StatusCode);
+        using var missingEvidencePage = await _client.GetAsync(
+            $"/Evidence/Create/{Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.NotFound, missingEvidencePage.StatusCode);
+        Assert.Contains(
+            "requested investigation was not found",
+            await missingEvidencePage.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task Source_system_filtering_pagination_and_ordering_are_deterministic()
     {
         var name = $"RetrievalSource{Guid.NewGuid():N}";
@@ -879,12 +1383,41 @@ public sealed class IngestionApiTests : IDisposable
             Status = "read-only-verification",
             RiskIndicatorId = riskIndicator.Id
         });
+        var investigation = await CreateInvestigationAsync(new CreateInvestigationRequest
+        {
+            Reference = $"SYN-READ-INV-{Guid.NewGuid():N}",
+            AssignedReviewer = "Synthetic read-only reviewer",
+            Status = "read-only-verification",
+            OpenedAt = new DateTimeOffset(2026, 6, 1, 10, 10, 0, TimeSpan.Zero),
+            AlertId = alert.Id
+        });
+        var evidence = await CreateEvidenceAsync(
+            investigation.Id,
+            new CreateEvidenceRequest
+            {
+                EvidenceType = "read-only-verification",
+                Description = "Synthetic evidence for read-only verification.",
+                SourceReference = "SYN-READ-EVIDENCE",
+                RecordedAt = new DateTimeOffset(2026, 6, 1, 10, 15, 0, TimeSpan.Zero)
+            });
+        var outcome = await CreateReviewOutcomeAsync(
+            investigation.Id,
+            new CreateReviewOutcomeRequest
+            {
+                OutcomeType = "read-only-verification",
+                Rationale = "Synthetic outcome for read-only verification.",
+                Reviewer = "Synthetic read-only reviewer",
+                DecidedAt = new DateTimeOffset(2026, 6, 1, 10, 20, 0, TimeSpan.Zero)
+            });
 
         var before = new[]
         {
             await TableSnapshotAsync("source_system"),
             await TableSnapshotAsync("risk_indicator"),
-            await TableSnapshotAsync("alert")
+            await TableSnapshotAsync("alert"),
+            await TableSnapshotAsync("investigation"),
+            await TableSnapshotAsync("evidence"),
+            await TableSnapshotAsync("review_outcome")
         };
 
         var readRequests = new[]
@@ -895,13 +1428,24 @@ public sealed class IngestionApiTests : IDisposable
             $"/api/v1/risk-indicators/{riskIndicator.Id}",
             $"/api/v1/alerts?riskIndicatorId={riskIndicator.Id}",
             $"/api/v1/alerts/{alert.Id}",
+            "/api/v1/investigations",
+            $"/api/v1/investigations/{investigation.Id}",
+            $"/api/v1/investigations/{investigation.Id}/evidence",
+            $"/api/v1/evidence/{evidence.Id}",
+            $"/api/v1/investigations/{investigation.Id}/outcomes",
+            $"/api/v1/outcomes/{outcome.Id}",
             "/",
             $"/SourceSystems?sourceName={Uri.EscapeDataString(sourceSystem.SourceName)}",
             $"/SourceSystems/Details/{sourceSystem.Id}",
             $"/RiskIndicators?sourceSystemId={sourceSystem.Id}",
             $"/RiskIndicators/Details/{riskIndicator.Id}",
             $"/Alerts?riskIndicatorId={riskIndicator.Id}",
-            $"/Alerts/Details/{alert.Id}"
+            $"/Alerts/Details/{alert.Id}",
+            "/Investigations",
+            $"/Investigations/Details/{investigation.Id}",
+            "/Investigations/Create",
+            $"/Evidence/Create/{investigation.Id}",
+            $"/Outcomes/Create/{investigation.Id}"
         };
 
         foreach (var requestUri in readRequests)
@@ -916,7 +1460,10 @@ public sealed class IngestionApiTests : IDisposable
         {
             await TableSnapshotAsync("source_system"),
             await TableSnapshotAsync("risk_indicator"),
-            await TableSnapshotAsync("alert")
+            await TableSnapshotAsync("alert"),
+            await TableSnapshotAsync("investigation"),
+            await TableSnapshotAsync("evidence"),
+            await TableSnapshotAsync("review_outcome")
         };
 
         Assert.Equal(before, after);
@@ -997,6 +1544,50 @@ public sealed class IngestionApiTests : IDisposable
             $"/api/v1/alerts/{alert.Id}",
             response.Headers.Location?.ToString());
         return alert;
+    }
+
+    private async Task<InvestigationResponse> CreateInvestigationAsync(
+        CreateInvestigationRequest request)
+    {
+        var response = await _client.PostAsJsonAsync(
+            "/api/v1/investigations",
+            request);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var investigation = await ReadResponseAsync<InvestigationResponse>(response);
+        Assert.Equal(
+            $"/api/v1/investigations/{investigation.Id}",
+            response.Headers.Location?.ToString());
+        return investigation;
+    }
+
+    private async Task<EvidenceResponse> CreateEvidenceAsync(
+        Guid investigationId,
+        CreateEvidenceRequest request)
+    {
+        var response = await _client.PostAsJsonAsync(
+            $"/api/v1/investigations/{investigationId}/evidence",
+            request);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var evidence = await ReadResponseAsync<EvidenceResponse>(response);
+        Assert.Equal(
+            $"/api/v1/evidence/{evidence.Id}",
+            response.Headers.Location?.ToString());
+        return evidence;
+    }
+
+    private async Task<ReviewOutcomeResponse> CreateReviewOutcomeAsync(
+        Guid investigationId,
+        CreateReviewOutcomeRequest request)
+    {
+        var response = await _client.PostAsJsonAsync(
+            $"/api/v1/investigations/{investigationId}/outcomes",
+            request);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var outcome = await ReadResponseAsync<ReviewOutcomeResponse>(response);
+        Assert.Equal(
+            $"/api/v1/outcomes/{outcome.Id}",
+            response.Headers.Location?.ToString());
+        return outcome;
     }
 
     private static async Task<TResponse> ReadResponseAsync<TResponse>(
@@ -1105,6 +1696,87 @@ public sealed class IngestionApiTests : IDisposable
         var persistedRiskIndicatorId =
             reader.IsDBNull(5) ? (Guid?)null : reader.GetGuid(5);
         Assert.Equal(request.RiskIndicatorId, persistedRiskIndicatorId);
+    }
+
+    private async Task AssertInvestigationPersistedAsync(
+        Guid id,
+        CreateInvestigationRequest request)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, reference, assigned_reviewer, status, opened_at, alert_id
+            FROM sentinel.investigation WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", id);
+
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(id, reader.GetGuid(0));
+        Assert.Equal(request.Reference, reader.GetString(1));
+        Assert.Equal(request.AssignedReviewer, reader.GetString(2));
+        Assert.Equal(request.Status, reader.GetString(3));
+        Assert.Equal(
+            request.OpenedAt!.Value.ToUniversalTime().UtcDateTime,
+            reader.GetDateTime(4));
+        Assert.Equal(
+            request.AlertId,
+            reader.IsDBNull(5) ? (Guid?)null : reader.GetGuid(5));
+    }
+
+    private async Task AssertEvidencePersistedAsync(
+        Guid id,
+        CreateEvidenceRequest request,
+        Guid investigationId)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, evidence_type, description, source_reference,
+                   recorded_at, investigation_id
+            FROM sentinel.evidence WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", id);
+
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(id, reader.GetGuid(0));
+        Assert.Equal(request.EvidenceType, reader.GetString(1));
+        Assert.Equal(request.Description, reader.GetString(2));
+        Assert.Equal(request.SourceReference, reader.GetString(3));
+        Assert.Equal(
+            request.RecordedAt!.Value.ToUniversalTime().UtcDateTime,
+            reader.GetDateTime(4));
+        Assert.Equal(investigationId, reader.GetGuid(5));
+    }
+
+    private async Task AssertReviewOutcomePersistedAsync(
+        Guid id,
+        CreateReviewOutcomeRequest request,
+        Guid investigationId)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, outcome_type, rationale, reviewer, decided_at,
+                   investigation_id
+            FROM sentinel.review_outcome WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", id);
+
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(id, reader.GetGuid(0));
+        Assert.Equal(request.OutcomeType, reader.GetString(1));
+        Assert.Equal(request.Rationale, reader.GetString(2));
+        Assert.Equal(request.Reviewer, reader.GetString(3));
+        Assert.Equal(
+            request.DecidedAt!.Value.ToUniversalTime().UtcDateTime,
+            reader.GetDateTime(4));
+        Assert.Equal(investigationId, reader.GetGuid(5));
     }
 
     private async Task AssertBadRequestAsync(string route, JsonObject payload)

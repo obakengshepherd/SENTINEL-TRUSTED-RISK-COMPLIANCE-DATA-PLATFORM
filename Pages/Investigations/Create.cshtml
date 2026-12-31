@@ -1,0 +1,50 @@
+@page
+@model Sentinel.Pages.Investigations.CreateModel
+@{
+    ViewData["Title"] = "Open investigation";
+}
+
+<a class="back-link" asp-page="./Index">← Investigations</a>
+<p class="eyebrow mt-4">Review</p>
+<h1>Open investigation</h1>
+<p class="text-muted">Record the assigned reviewer, current status, and opening time.</p>
+
+@if (Model.PageError is not null)
+{
+    <div class="alert alert-danger" role="alert">@Model.PageError</div>
+}
+<form method="post" class="filter-panel mt-4">
+    <div asp-validation-summary="ModelOnly" class="text-danger"></div>
+    <div class="mb-3">
+        <label asp-for="Reference" class="form-label">Reference</label>
+        <input asp-for="Reference" class="form-control" />
+        <span asp-validation-for="Reference" class="text-danger"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="AssignedReviewer" class="form-label">Assigned reviewer</label>
+        <input asp-for="AssignedReviewer" class="form-control" />
+        <span asp-validation-for="AssignedReviewer" class="text-danger"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="Status" class="form-label">Status</label>
+        <input asp-for="Status" class="form-control" />
+        <span asp-validation-for="Status" class="text-danger"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="OpenedAt" class="form-label">Opened at</label>
+        <input asp-for="OpenedAt" type="datetime-local" class="form-control" />
+        <span asp-validation-for="OpenedAt" class="text-danger"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="AlertId" class="form-label">Optional alert ID</label>
+        <input asp-for="AlertId" class="form-control" />
+        <div class="form-text">Leave blank if this investigation is not linked to an alert.</div>
+        <span asp-validation-for="AlertId" class="text-danger"></span>
+    </div>
+    <button type="submit" class="btn btn-primary">Open investigation</button>
+    <a class="btn btn-outline-secondary" asp-page="./Index">Cancel</a>
+</form>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}

@@ -1,0 +1,45 @@
+@page "{investigationId}"
+@model Sentinel.Pages.Outcomes.CreateModel
+@{
+    ViewData["Title"] = "Record review outcome";
+}
+
+<a class="back-link" asp-page="/Investigations/Details" asp-route-id="@Model.InvestigationId">← Investigation</a>
+<p class="eyebrow mt-4">Investigation</p>
+<h1>Record review outcome</h1>
+<p class="text-muted">Record the review conclusion and the rationale supporting it.</p>
+
+@if (Model.PageError is not null)
+{
+    <div class="alert alert-danger" role="alert">@Model.PageError</div>
+}
+<form method="post" class="filter-panel mt-4">
+    <input asp-for="InvestigationId" type="hidden" />
+    <div asp-validation-summary="ModelOnly" class="text-danger"></div>
+    <div class="mb-3">
+        <label asp-for="OutcomeType" class="form-label">Outcome type</label>
+        <input asp-for="OutcomeType" class="form-control" />
+        <span asp-validation-for="OutcomeType" class="text-danger"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="Rationale" class="form-label">Rationale</label>
+        <textarea asp-for="Rationale" class="form-control" rows="4"></textarea>
+        <span asp-validation-for="Rationale" class="text-danger"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="Reviewer" class="form-label">Reviewer</label>
+        <input asp-for="Reviewer" class="form-control" />
+        <span asp-validation-for="Reviewer" class="text-danger"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="DecidedAt" class="form-label">Decided at</label>
+        <input asp-for="DecidedAt" type="datetime-local" class="form-control" />
+        <span asp-validation-for="DecidedAt" class="text-danger"></span>
+    </div>
+    <button type="submit" class="btn btn-primary">Record outcome</button>
+    <a class="btn btn-outline-secondary" asp-page="/Investigations/Details" asp-route-id="@Model.InvestigationId">Cancel</a>
+</form>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}

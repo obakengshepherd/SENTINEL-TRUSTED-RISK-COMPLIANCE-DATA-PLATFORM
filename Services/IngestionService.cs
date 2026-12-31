@@ -316,6 +316,364 @@ public sealed class IngestionService(NpgsqlDataSource dataSource) : IIngestionSe
             : null;
     }
 
+    public async Task<InvestigationResponse?> CreateInvestigationAsync(
+        CreateInvestigationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var response = new InvestigationResponse(
+            Guid.NewGuid(),
+            request.Reference!,
+            request.AssignedReviewer!,
+            request.Status!,
+            request.OpenedAt!.Value.ToUniversalTime(),
+            request.AlertId);
+
+        try
+        {
+            await using var connection =
+                await dataSource.OpenConnectionAsync(cancellationToken);
+            await using var command = new NpgsqlCommand(
+                """
+                INSERT INTO sentinel.investigation (
+                    id, reference, assigned_reviewer, status, opened_at, alert_id
+                )
+                VALUES (
+                    @id, @reference, @assigned_reviewer, @status, @opened_at, @alert_id
+                );
+                """,
+                connection);
+            command.Parameters.AddWithValue("id", response.Id);
+            command.Parameters.AddWithValue("reference", response.Reference);
+            command.Parameters.AddWithValue(
+                "assigned_reviewer",
+                response.AssignedReviewer);
+            command.Parameters.AddWithValue("status", response.Status);
+            command.Parameters.AddWithValue(
+                "opened_at",
+                NpgsqlDbType.TimestampTz,
+                response.OpenedAt);
+            command.Parameters.AddWithValue(
+                "alert_id",
+                NpgsqlDbType.Uuid,
+                (object?)response.AlertId ?? DBNull.Value);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            return response;
+        }
+        catch (PostgresException exception)
+            when (exception.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+        {
+            return null;
+        }
+    }
+
+    public Task<PagedResponse<InvestigationResponse>> GetInvestigationsAsync(
+        int limit,
+        int offset,
+        CancellationToken cancellationToken) =>
+        ReadPageAsync(
+            "SELECT COUNT(*) FROM sentinel.investigation;",
+            """
+            SELECT id, reference, assigned_reviewer, status, opened_at, alert_id
+            FROM sentinel.investigation
+            ORDER BY opened_at DESC, id ASC
+            LIMIT @limit OFFSET @offset;
+            """,
+            _ => { },
+            limit,
+            offset,
+            reader => new InvestigationResponse(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                new DateTimeOffset(reader.GetDateTime(4)),
+                reader.IsDBNull(5) ? null : reader.GetGuid(5)),
+            cancellationToken);
+
+    public async Task<InvestigationResponse?> GetInvestigationByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        await using var connection =
+            await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, reference, assigned_reviewer, status, opened_at, alert_id
+            FROM sentinel.investigation
+            WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", NpgsqlDbType.Uuid, id);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new InvestigationResponse(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                new DateTimeOffset(reader.GetDateTime(4)),
+                reader.IsDBNull(5) ? null : reader.GetGuid(5))
+            : null;
+    }
+
+    public async Task<EvidenceResponse?> CreateEvidenceAsync(
+        Guid investigationId,
+        CreateEvidenceRequest request,
+        CancellationToken cancellationToken)
+    {
+        var response = new EvidenceResponse(
+            Guid.NewGuid(),
+            request.EvidenceType!,
+            request.Description!,
+            request.SourceReference!,
+            request.RecordedAt!.Value.ToUniversalTime(),
+            investigationId);
+
+        try
+        {
+            await using var connection =
+                await dataSource.OpenConnectionAsync(cancellationToken);
+            await using var command = new NpgsqlCommand(
+                """
+                INSERT INTO sentinel.evidence (
+                    id, evidence_type, description, source_reference,
+                    recorded_at, investigation_id
+                )
+                VALUES (
+                    @id, @evidence_type, @description, @source_reference,
+                    @recorded_at, @investigation_id
+                );
+                """,
+                connection);
+            command.Parameters.AddWithValue("id", response.Id);
+            command.Parameters.AddWithValue("evidence_type", response.EvidenceType);
+            command.Parameters.AddWithValue("description", response.Description);
+            command.Parameters.AddWithValue(
+                "source_reference",
+                response.SourceReference);
+            command.Parameters.AddWithValue(
+                "recorded_at",
+                NpgsqlDbType.TimestampTz,
+                response.RecordedAt);
+            command.Parameters.AddWithValue(
+                "investigation_id",
+                NpgsqlDbType.Uuid,
+                response.InvestigationId);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            return response;
+        }
+        catch (PostgresException exception)
+            when (exception.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+        {
+            return null;
+        }
+    }
+
+    public async Task<PagedResponse<EvidenceResponse>?> GetEvidenceForInvestigationAsync(
+        Guid investigationId,
+        int limit,
+        int offset,
+        CancellationToken cancellationToken)
+    {
+        if (!await InvestigationExistsAsync(investigationId, cancellationToken))
+        {
+            return null;
+        }
+
+        return await ReadPageAsync(
+            """
+            SELECT COUNT(*) FROM sentinel.evidence
+            WHERE investigation_id = @investigation_id;
+            """,
+            """
+            SELECT id, evidence_type, description, source_reference,
+                   recorded_at, investigation_id
+            FROM sentinel.evidence
+            WHERE investigation_id = @investigation_id
+            ORDER BY recorded_at DESC, id ASC
+            LIMIT @limit OFFSET @offset;
+            """,
+            command => command.Parameters.AddWithValue(
+                "investigation_id",
+                NpgsqlDbType.Uuid,
+                investigationId),
+            limit,
+            offset,
+            reader => new EvidenceResponse(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                new DateTimeOffset(reader.GetDateTime(4)),
+                reader.GetGuid(5)),
+            cancellationToken);
+    }
+
+    public async Task<EvidenceResponse?> GetEvidenceByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        await using var connection =
+            await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, evidence_type, description, source_reference,
+                   recorded_at, investigation_id
+            FROM sentinel.evidence
+            WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", NpgsqlDbType.Uuid, id);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new EvidenceResponse(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                new DateTimeOffset(reader.GetDateTime(4)),
+                reader.GetGuid(5))
+            : null;
+    }
+
+    public async Task<ReviewOutcomeResponse?> CreateReviewOutcomeAsync(
+        Guid investigationId,
+        CreateReviewOutcomeRequest request,
+        CancellationToken cancellationToken)
+    {
+        var response = new ReviewOutcomeResponse(
+            Guid.NewGuid(),
+            request.OutcomeType!,
+            request.Rationale!,
+            request.Reviewer!,
+            request.DecidedAt!.Value.ToUniversalTime(),
+            investigationId);
+
+        try
+        {
+            await using var connection =
+                await dataSource.OpenConnectionAsync(cancellationToken);
+            await using var command = new NpgsqlCommand(
+                """
+                INSERT INTO sentinel.review_outcome (
+                    id, outcome_type, rationale, reviewer, decided_at, investigation_id
+                )
+                VALUES (
+                    @id, @outcome_type, @rationale, @reviewer, @decided_at, @investigation_id
+                );
+                """,
+                connection);
+            command.Parameters.AddWithValue("id", response.Id);
+            command.Parameters.AddWithValue("outcome_type", response.OutcomeType);
+            command.Parameters.AddWithValue("rationale", response.Rationale);
+            command.Parameters.AddWithValue("reviewer", response.Reviewer);
+            command.Parameters.AddWithValue(
+                "decided_at",
+                NpgsqlDbType.TimestampTz,
+                response.DecidedAt);
+            command.Parameters.AddWithValue(
+                "investigation_id",
+                NpgsqlDbType.Uuid,
+                response.InvestigationId);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            return response;
+        }
+        catch (PostgresException exception)
+            when (exception.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+        {
+            return null;
+        }
+    }
+
+    public async Task<PagedResponse<ReviewOutcomeResponse>?> GetOutcomesForInvestigationAsync(
+        Guid investigationId,
+        int limit,
+        int offset,
+        CancellationToken cancellationToken)
+    {
+        if (!await InvestigationExistsAsync(investigationId, cancellationToken))
+        {
+            return null;
+        }
+
+        return await ReadPageAsync(
+            """
+            SELECT COUNT(*) FROM sentinel.review_outcome
+            WHERE investigation_id = @investigation_id;
+            """,
+            """
+            SELECT id, outcome_type, rationale, reviewer, decided_at,
+                   investigation_id
+            FROM sentinel.review_outcome
+            WHERE investigation_id = @investigation_id
+            ORDER BY decided_at DESC, id ASC
+            LIMIT @limit OFFSET @offset;
+            """,
+            command => command.Parameters.AddWithValue(
+                "investigation_id",
+                NpgsqlDbType.Uuid,
+                investigationId),
+            limit,
+            offset,
+            reader => new ReviewOutcomeResponse(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                new DateTimeOffset(reader.GetDateTime(4)),
+                reader.GetGuid(5)),
+            cancellationToken);
+    }
+
+    public async Task<ReviewOutcomeResponse?> GetReviewOutcomeByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        await using var connection =
+            await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, outcome_type, rationale, reviewer, decided_at,
+                   investigation_id
+            FROM sentinel.review_outcome
+            WHERE id = @id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", NpgsqlDbType.Uuid, id);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new ReviewOutcomeResponse(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                new DateTimeOffset(reader.GetDateTime(4)),
+                reader.GetGuid(5))
+            : null;
+    }
+
+    private async Task<bool> InvestigationExistsAsync(
+        Guid investigationId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection =
+            await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM sentinel.investigation WHERE id = @id
+            );
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", NpgsqlDbType.Uuid, investigationId);
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken)
+            ?? throw new InvalidOperationException(
+                "The investigation existence query returned no result."));
+    }
+
     private async Task<PagedResponse<T>> ReadPageAsync<T>(
         string countSql,
         string pageSql,

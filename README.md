@@ -1,6 +1,8 @@
 # Sentinel
 
-Sentinel currently provides a read-only Razor Pages review interface on .NET 10, Npgsql PostgreSQL connectivity, and liveness/readiness health checks. Database initialization uses [FluentMigrator](https://github.com/fluentmigrator/fluentmigrator), an established .NET migration runner. The ingestion foundation includes three PostgreSQL tables—`source_system`, `risk_indicator`, and `alert`—and `POST` endpoints for each resource. Read-only list and detail `GET` endpoints and corresponding review pages are available for all three resources, with optional filters and pagination. Investigation, Evidence, and Review Outcome are planned but not yet implemented.
+Sentinel is a decision-support platform for bringing risk and compliance information together and making it more useful for human review. It does not make automated decisions.
+
+The .NET 10 application uses Razor Pages, Npgsql, PostgreSQL, and FluentMigrator. Its six database tables cover Source System, Risk Indicator, Alert, Investigation, Evidence, and Review Outcome. Existing ingestion and retrieval APIs and review pages support source systems, risk indicators, and alerts. Investigations can be created and retrieved; evidence can be recorded and retrieved for an investigation; and review outcomes can be recorded and retrieved. The review interface includes investigation list and detail pages, investigation creation, and forms for recording evidence and outcomes. These workflows are create-and-view only; editing and deletion are not available.
 
 ## Local development
 

@@ -52,8 +52,8 @@ public sealed class DatabaseFoundationTests : IDisposable
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(schemaExists);
-        Assert.Equal(2, appliedMigrationCount);
-        Assert.Equal(3, businessTableCount);
+        Assert.Equal(3, appliedMigrationCount);
+        Assert.Equal(6, businessTableCount);
     }
 
     [Fact]
@@ -84,6 +84,33 @@ public sealed class DatabaseFoundationTests : IDisposable
                     ["created_at"] = ("timestamp with time zone", false),
                     ["status"] = ("character varying", false),
                     ["risk_indicator_id"] = ("uuid", true)
+                },
+                ["investigation"] = new()
+                {
+                    ["id"] = ("uuid", false),
+                    ["reference"] = ("text", false),
+                    ["assigned_reviewer"] = ("text", false),
+                    ["status"] = ("character varying", false),
+                    ["opened_at"] = ("timestamp with time zone", false),
+                    ["alert_id"] = ("uuid", true)
+                },
+                ["evidence"] = new()
+                {
+                    ["id"] = ("uuid", false),
+                    ["evidence_type"] = ("character varying", false),
+                    ["description"] = ("text", false),
+                    ["source_reference"] = ("text", false),
+                    ["recorded_at"] = ("timestamp with time zone", false),
+                    ["investigation_id"] = ("uuid", false)
+                },
+                ["review_outcome"] = new()
+                {
+                    ["id"] = ("uuid", false),
+                    ["outcome_type"] = ("character varying", false),
+                    ["rationale"] = ("text", false),
+                    ["reviewer"] = ("text", false),
+                    ["decided_at"] = ("timestamp with time zone", false),
+                    ["investigation_id"] = ("uuid", false)
                 }
             };
 
@@ -108,12 +135,15 @@ public sealed class DatabaseFoundationTests : IDisposable
         Assert.Equal(
             [
                 "alert.risk_indicator_id->risk_indicator.id",
+                "evidence.investigation_id->investigation.id",
+                "investigation.alert_id->alert.id",
+                "review_outcome.investigation_id->investigation.id",
                 "risk_indicator.source_system_id->source_system.id"
             ],
             await ForeignKeyDefinitionsAsync());
 
         var checkConstraints = await CheckConstraintsAsync();
-        Assert.Equal(2, checkConstraints.Count);
+        Assert.Equal(5, checkConstraints.Count);
         Assert.Contains(
             checkConstraints,
             check => check.TableName == "risk_indicator"
@@ -124,6 +154,21 @@ public sealed class DatabaseFoundationTests : IDisposable
             check => check.TableName == "alert"
                 && check.Definition.Contains("status", StringComparison.OrdinalIgnoreCase)
                 && check.Definition.Contains("btrim", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(
+            checkConstraints,
+            check => check.TableName == "investigation"
+                && check.Definition.Contains("status", StringComparison.OrdinalIgnoreCase)
+                && check.Definition.Contains("btrim", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(
+            checkConstraints,
+            check => check.TableName == "evidence"
+                && check.Definition.Contains("evidence_type", StringComparison.OrdinalIgnoreCase)
+                && check.Definition.Contains("btrim", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(
+            checkConstraints,
+            check => check.TableName == "review_outcome"
+                && check.Definition.Contains("outcome_type", StringComparison.OrdinalIgnoreCase)
+                && check.Definition.Contains("btrim", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -132,15 +177,15 @@ public sealed class DatabaseFoundationTests : IDisposable
         RunMigrations();
 
         Assert.True(await SchemaExistsAsync("sentinel"));
-        Assert.Equal(2, await AppliedMigrationCountAsync());
-        Assert.Equal(3, await TableCountAsync("sentinel"));
+        Assert.Equal(3, await AppliedMigrationCountAsync());
+        Assert.Equal(6, await TableCountAsync("sentinel"));
     }
 
     [Fact]
     public async Task Migration_failure_is_reported_and_can_be_retried_after_repair()
     {
         await ExecuteSqlAsync(
-            "DELETE FROM public.\"VersionInfo\" WHERE \"Version\" IN (1, 2);");
+            "DELETE FROM public.\"VersionInfo\" WHERE \"Version\" IN (1, 2, 3);");
         Exception? migrationFailure;
 
         try
@@ -155,8 +200,8 @@ public sealed class DatabaseFoundationTests : IDisposable
 
         Assert.NotNull(migrationFailure);
         Assert.Contains("sentinel", migrationFailure.ToString(), StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(2, await AppliedMigrationCountAsync());
-        Assert.Equal(3, await TableCountAsync("sentinel"));
+        Assert.Equal(3, await AppliedMigrationCountAsync());
+        Assert.Equal(6, await TableCountAsync("sentinel"));
     }
 
     [Fact]
