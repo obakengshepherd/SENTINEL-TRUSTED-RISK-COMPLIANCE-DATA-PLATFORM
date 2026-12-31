@@ -856,6 +856,72 @@ public sealed class IngestionApiTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Api_and_review_page_reads_do_not_change_persisted_records()
+    {
+        var sourceSystem = await CreateSourceSystemAsync(new CreateSourceSystemRequest
+        {
+            SourceName = $"Read-only verification {Guid.NewGuid():N}",
+            SourceDescription = "Synthetic record for read-only verification."
+        });
+        var riskIndicator = await CreateRiskIndicatorAsync(new CreateRiskIndicatorRequest
+        {
+            IndicatorType = "read-only-verification",
+            Description = "Synthetic indicator for read-only verification.",
+            ObservedAt = new DateTimeOffset(2026, 6, 1, 10, 0, 0, TimeSpan.Zero),
+            SourceSystemId = sourceSystem.Id
+        });
+        var alert = await CreateAlertAsync(new CreateAlertRequest
+        {
+            AlertReference = $"SYN-READ-{Guid.NewGuid():N}",
+            Description = "Synthetic alert for read-only verification.",
+            CreatedAt = new DateTimeOffset(2026, 6, 1, 10, 5, 0, TimeSpan.Zero),
+            Status = "read-only-verification",
+            RiskIndicatorId = riskIndicator.Id
+        });
+
+        var before = new[]
+        {
+            await TableSnapshotAsync("source_system"),
+            await TableSnapshotAsync("risk_indicator"),
+            await TableSnapshotAsync("alert")
+        };
+
+        var readRequests = new[]
+        {
+            $"/api/v1/source-systems?sourceName={Uri.EscapeDataString(sourceSystem.SourceName)}",
+            $"/api/v1/source-systems/{sourceSystem.Id}",
+            $"/api/v1/risk-indicators?sourceSystemId={sourceSystem.Id}",
+            $"/api/v1/risk-indicators/{riskIndicator.Id}",
+            $"/api/v1/alerts?riskIndicatorId={riskIndicator.Id}",
+            $"/api/v1/alerts/{alert.Id}",
+            "/",
+            $"/SourceSystems?sourceName={Uri.EscapeDataString(sourceSystem.SourceName)}",
+            $"/SourceSystems/Details/{sourceSystem.Id}",
+            $"/RiskIndicators?sourceSystemId={sourceSystem.Id}",
+            $"/RiskIndicators/Details/{riskIndicator.Id}",
+            $"/Alerts?riskIndicatorId={riskIndicator.Id}",
+            $"/Alerts/Details/{alert.Id}"
+        };
+
+        foreach (var requestUri in readRequests)
+        {
+            using var response = await _client.GetAsync(requestUri);
+            Assert.Equal(
+                HttpStatusCode.OK,
+                response.StatusCode);
+        }
+
+        var after = new[]
+        {
+            await TableSnapshotAsync("source_system"),
+            await TableSnapshotAsync("risk_indicator"),
+            await TableSnapshotAsync("alert")
+        };
+
+        Assert.Equal(before, after);
+    }
+
     public void Dispose()
     {
         _client.Dispose();
@@ -1102,6 +1168,22 @@ public sealed class IngestionApiTests : IDisposable
             $"SELECT COUNT(*) FROM sentinel.{tableName};",
             connection);
         return Convert.ToInt32(await command.ExecuteScalarAsync());
+    }
+
+    private async Task<string> TableSnapshotAsync(string tableName)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            $"""
+            SELECT COALESCE(
+                jsonb_agg(to_jsonb(records) ORDER BY id)::text,
+                '[]'
+            )
+            FROM sentinel.{tableName} AS records;
+            """,
+            connection);
+        return (string)(await command.ExecuteScalarAsync()
+            ?? throw new InvalidOperationException("The table snapshot query returned no result."));
     }
 
     private async Task<bool> RecordExistsAsync(string tableName, Guid id)
