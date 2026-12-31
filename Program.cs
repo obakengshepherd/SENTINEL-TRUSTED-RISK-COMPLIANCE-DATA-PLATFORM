@@ -1,8 +1,10 @@
 using FluentMigrator.Runner;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Npgsql;
+using Sentinel.Api;
 using Sentinel.Health;
 using Sentinel.Migrations;
+using Sentinel.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,7 +16,9 @@ if (string.IsNullOrWhiteSpace(connectionString))
 }
 
 builder.Services.AddRazorPages();
+builder.Services.AddProblemDetails();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+builder.Services.AddScoped<IIngestionService, IngestionService>();
 builder.Services
     .AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("postgresql", tags: ["ready"]);
@@ -46,6 +50,7 @@ if (!app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 app.UseRouting();
 app.UseAuthorization();
+app.UseStatusCodePages();
 
 app.MapStaticAssets();
 app.MapRazorPages()
@@ -58,6 +63,9 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains("ready")
 });
+app.MapSourceSystemEndpoints();
+app.MapRiskIndicatorEndpoints();
+app.MapAlertEndpoints();
 
 app.Run();
 

@@ -6,6 +6,12 @@ using Npgsql;
 
 namespace Sentinel.Tests;
 
+[CollectionDefinition("PostgreSQL integration", DisableParallelization = true)]
+public sealed class PostgreSqlIntegrationCollection
+{
+}
+
+[Collection("PostgreSQL integration")]
 public sealed class DatabaseFoundationTests : IDisposable
 {
     private readonly string? _originalConnectionString;
@@ -37,7 +43,7 @@ public sealed class DatabaseFoundationTests : IDisposable
     }
 
     [Fact]
-    public async Task Application_startup_applies_the_initial_migration_to_a_fresh_database()
+    public async Task Application_startup_applies_the_migrations_to_a_fresh_database()
     {
         var response = await _client.GetAsync("/");
         var schemaExists = await SchemaExistsAsync("sentinel");
@@ -46,8 +52,8 @@ public sealed class DatabaseFoundationTests : IDisposable
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(schemaExists);
-        Assert.Equal(1, appliedMigrationCount);
-        Assert.Equal(0, businessTableCount);
+        Assert.Equal(2, appliedMigrationCount);
+        Assert.Equal(3, businessTableCount);
     }
 
     [Fact]
@@ -56,14 +62,15 @@ public sealed class DatabaseFoundationTests : IDisposable
         RunMigrations();
 
         Assert.True(await SchemaExistsAsync("sentinel"));
-        Assert.Equal(1, await AppliedMigrationCountAsync());
-        Assert.Equal(0, await TableCountAsync("sentinel"));
+        Assert.Equal(2, await AppliedMigrationCountAsync());
+        Assert.Equal(3, await TableCountAsync("sentinel"));
     }
 
     [Fact]
     public async Task Migration_failure_is_reported_and_can_be_retried_after_repair()
     {
-        await ExecuteSqlAsync("DELETE FROM public.\"VersionInfo\" WHERE \"Version\" = 1;");
+        await ExecuteSqlAsync(
+            "DELETE FROM public.\"VersionInfo\" WHERE \"Version\" IN (1, 2);");
         Exception? migrationFailure;
 
         try
@@ -78,8 +85,8 @@ public sealed class DatabaseFoundationTests : IDisposable
 
         Assert.NotNull(migrationFailure);
         Assert.Contains("sentinel", migrationFailure.ToString(), StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(1, await AppliedMigrationCountAsync());
-        Assert.Equal(0, await TableCountAsync("sentinel"));
+        Assert.Equal(2, await AppliedMigrationCountAsync());
+        Assert.Equal(3, await TableCountAsync("sentinel"));
     }
 
     [Fact]
@@ -143,7 +150,7 @@ public sealed class DatabaseFoundationTests : IDisposable
     {
         await using var connection = await _dataSource.OpenConnectionAsync();
         await using var command = new NpgsqlCommand(
-            "SELECT COUNT(*) FROM public.\"VersionInfo\" WHERE \"Version\" = 1;",
+            "SELECT COUNT(*) FROM public.\"VersionInfo\";",
             connection);
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }

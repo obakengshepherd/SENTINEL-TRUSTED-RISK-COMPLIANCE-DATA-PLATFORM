@@ -1,0 +1,55 @@
+@baseUrl = http://localhost:5080
+
+### Create a synthetic source system
+# @name createSourceSystem
+POST {{baseUrl}}/api/v1/source-systems
+Content-Type: application/json
+
+{
+  "sourceName": "Synthetic Demonstration Feed",
+  "sourceDescription": "Local synthetic data source for API demonstration."
+}
+
+### Create a synthetic risk indicator
+# @name createRiskIndicator
+POST {{baseUrl}}/api/v1/risk-indicators
+Content-Type: application/json
+
+{
+  "indicatorType": "synthetic-observation",
+  "description": "Synthetic observation for local API testing.",
+  "observedAt": "2026-01-15T10:30:00Z",
+  "sourceSystemId": "{{createSourceSystem.response.body.$.id}}"
+}
+
+### Create an alert without an indicator
+POST {{baseUrl}}/api/v1/alerts
+Content-Type: application/json
+
+{
+  "alertReference": "SYN-ALERT-001",
+  "description": "Synthetic alert with no linked indicator.",
+  "createdAt": "2026-01-15T10:35:00Z",
+  "status": "open"
+}
+
+### Create an alert linked to an indicator
+POST {{baseUrl}}/api/v1/alerts
+Content-Type: application/json
+
+{
+  "alertReference": "SYN-ALERT-002",
+  "description": "Synthetic alert linked to a risk indicator.",
+  "createdAt": "2026-01-15T10:40:00Z",
+  "status": "open",
+  "riskIndicatorId": "{{createRiskIndicator.response.body.$.id}}"
+}
+
+### Invalid example: source system name must not be blank
+POST {{baseUrl}}/api/v1/source-systems
+Content-Type: application/json
+
+{
+  "sourceName": " ",
+  "sourceDescription": "Synthetic invalid request."
+}
